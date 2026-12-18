@@ -218,3 +218,22 @@ component itself owns (`number/`, `button/`).
 * **Frequency compensation limit is BW/2** in this repo's copy of the driver
   (`esphome/components/cc1101/cc1101.cpp`): the driver exposes no action for it, so it is not
   swappable at runtime. Campaign log, 05/10/2026 (project archive).
+* **The rain reference now survives a reboot (NVS) — added 18/12/2026.** Before, `has_last_frame_`
+  was RAM-only: after a watchdog restart the first frame had no reference at all (`rain_plausible()`
+  returns true when `known` is false), and on 16/12/2026 a bit-15 flip (7 903 mm instead of 268 mm,
+  checksum consistent) was accepted and became the reference for 30 min — every real frame then
+  looked like a non-zero decrease and was refused until the MASKED backup restart. Now a small NVS
+  entry `{rain_ticks, station_id}` is written in `on_safe_shutdown()` (called by
+  `App.safe_reboot()`: every software reboot passes there — watchdog, Restart board, OTA), throttled
+  to one write per 5 min otherwise, and loaded in `setup()`. Escape hatch: three identical refusals
+  adopt the value (same shape as the temperature gate), so a stale NVS reference cannot mute the
+  rain either. Cost: one write per reboot (58 measured in 10 days) or at most 288/day while
+  raining — ~126 entries per flash page, 100 000 rated erase cycles.
+* **ESPHome >= 2026.11: the dumper table is sized at code generation.** `register_dumper()` is no
+  longer a template accepting any type; `remote_base.add_dumper(receiver, dumper)` in `__init__.py`
+  reserves the slot and `set_dumpers()` installs the table, so `setup()` only keeps
+  `register_dumper(this)` under `#ifndef REMOTE_BASE_DUMPER_COUNT` (older ESPHome) — calling it on
+  the new API would register the component twice. `RemoteReceiveData::get_raw_data()` also returns a
+  span now, not a `std::vector` reference (`build_stitched_()` takes pointer + count). Without these
+  changes compilation fails exactly as in GitHub issue #1 (`No dumper slot: register it from
+  to_code()`).

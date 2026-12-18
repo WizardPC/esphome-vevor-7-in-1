@@ -4,6 +4,13 @@ This folder is a copy of `esphome/components/cc1101` from ESPHome **2026.9.1**, 
 `external_components` in `esphome/vevor-7in1.yaml` so that it **takes precedence** over the native
 component.
 
+> **Upgrade note (18/12/2026) — ESPHome 2026.12.1.** The fork was **not rebased**: it still builds
+> and runs unchanged against 2026.12.1 (compiled, flashed over OTA; reception restored to 100 % after
+> a re-arm, with the 8 watched registers conforming as usual). Upstream has drifted (it now has
+> `power_down`/`wake_up`, a `uint16_t` `packet_length`, a `packet_length_func_t` lambda); none of it
+> is used by this board (async serial mode, no packet mode, no sleep). Carry the `LOCAL CHANGE`
+> blocks over if you ever decide to rebase.
+
 ## Local changes
 
 Every change is marked `LOCAL CHANGE` in the code: **11 markers in total** (9 in

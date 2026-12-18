@@ -65,6 +65,13 @@ async def to_code(config):
 
     receiver = await cg.get_variable(config[CONF_RECEIVER_ID])
     cg.add(var.set_receiver(receiver))
+    # ESPHome >= 2026.11 (blog "remote_base protocols non-virtual and receiver lists sized from
+    # codegen"): register_dumper() no longer accepts any type — the receiver's dumper table is
+    # built at code generation and every dumper needs a slot, reserved here with add_dumper().
+    # setup() then no longer registers (that would add the component twice: dump() called twice
+    # per capture). Older ESPHome keeps the old path (register_dumper(this) in setup()).
+    if hasattr(remote_base, "add_dumper"):
+        remote_base.add_dumper(receiver, var)
 
     if CONF_RADIO_ID in config:
         radio = await cg.get_variable(config[CONF_RADIO_ID])

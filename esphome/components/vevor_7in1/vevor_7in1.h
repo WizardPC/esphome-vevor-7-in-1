@@ -93,12 +93,34 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
       this->mark_failed();
       return;
     }
+#ifdef REMOTE_BASE_DUMPER_COUNT
+    // ESPHome >= 2026.11: the dumper slot is reserved at code generation by
+    // remote_base.add_dumper() in __init__.py, and the receiver installs the table itself. Calling
+    // register_dumper(this) here would register the component a second time (dump() runs twice).
+#else
     this->receiver_->register_dumper(this);
+#endif
     this->bits_.resize(vevor::MAX_BITS);
     // Reception watchdog: the policy lives here (see watch_radio_()), never in the YAML.
     // The 20 s slot is the station's transmission period.
     this->pref_reboots_ = global_preferences->make_preference<uint32_t>(0x7A1B5747u, true);
     this->pref_reboots_.load(&this->watchdog_reboots_);
+    // State that must survive a reboot: rain reference + pinned station ID, one NVS entry. Written
+    // on clean shutdown (on_safe_shutdown) and at most once every STATE_SAVE_INTERVAL_MS —
+    // never per frame (a 20 s cadence would mean 4 320 writes a day).
+    this->pref_state_ = global_preferences->make_preference<SavedState>(0x7A1B5748u, true);
+    if (this->pref_state_.load(&this->saved_)) {
+      this->state_restored_ = true;
+      this->rain_ref_mm_ = static_cast<float>(this->saved_.rain_ticks) * 0.233f;
+      this->has_rain_ref_ = true;
+      // A YAML pin (set_station_id, non-zero) still wins; 0 = learn restores the last learned ID
+      // instead of adopting whichever station speaks first — before, every reboot lost the pin.
+      if (this->station_id_ == 0 && this->saved_.station_id != 0) {
+        this->station_id_ = this->saved_.station_id;
+      }
+      ESP_LOGI(TAG, "state restored: rain reference %.3f mm, station ID %u", this->rain_ref_mm_,
+               (unsigned) this->station_id_);
+    }
     this->set_interval("watchdog", 20000, [this]() { this->watch_radio_(); });
     // The bit period is no longer assumed: it is MEASURED on each burst (estimate_period_x10), so
     // the decoder is independent of station and board. PERIOD_CANDIDATES is only a fallback if the
@@ -112,6 +134,13 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   }
 
   void loop() override;
+
+  // Clean shutdown hook: App.safe_reboot() calls it on EVERY component before the chip resets
+  // (esphome/core/application.cpp), so every software reboot — watchdog restart, "Restart board"
+  // button, OTA — passes here. That is the exact moment to persist the rain reference and the
+  // station ID: a hardware reset (power cut, panic) does not call it, and the throttled save in
+  // dump() covers that case with at most STATE_SAVE_INTERVAL_MS of staleness.
+  void on_safe_shutdown() override;
 
   void dump_config() override {
     ESP_LOGCONFIG(TAG, "Vevor 7-in-1 frame extractor:");
@@ -187,7 +216,9 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // Stitches the end of the previous capture to the start of the current one, merging the two
   // same-sign pulses at the seam (a cut in the middle of a pulse gives two half-pulses of the same
   // sign: the "extra = -180 us" the reference firmware logs). Returns the usable length.
-  size_t build_stitched_(const std::vector<int32_t> &timings);
+  // Raw timings go by pointer + count: since ESPHome 2026.11 RemoteReceiveData::get_raw_data()
+  // returns a span (RawTimingsView), not a std::vector reference.
+  size_t build_stitched_(const int32_t *timings, size_t count);
 
   remote_receiver::RemoteReceiverComponent *receiver_{nullptr};
   Trigger<std::vector<uint8_t>> frame_trigger_;
@@ -245,6 +276,29 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   uint8_t last_frame_[vevor::FRAME_BYTES]{};
   uint32_t last_frame_ms_{0};
   bool has_last_frame_{false};
+
+  // --- State that must survive a reboot (NVS, see pref_state_ in setup()) ---------------------
+  // Written on clean shutdown and throttled otherwise: one write per reboot (58 measured in 10
+  // days) or one per 5 min while raining — a few dozen page erases a year against a flash rated
+  // for 100 000. Without it, the first frame after a reboot had no rain reference at all: on
+  // 16/12/2026 a bit-15 flip (7 903 mm) passed the gate and stuck for 30 min.
+  struct SavedState {
+    uint16_t rain_ticks;  // rain reference in gauge ticks (0.233 mm each)
+    uint16_t station_id;
+  };
+  static constexpr uint32_t STATE_SAVE_INTERVAL_MS = 300000;
+  SavedState saved_{};
+  bool state_restored_{false};   // true when setup() actually loaded the NVS entry
+  ESPPreferenceObject pref_state_{};
+  uint32_t last_state_save_ms_{0};
+  uint32_t nvs_saves_{0};
+  float rain_ref_mm_{0.0f};
+  bool has_rain_ref_{false};
+  // The refused rain value and its streak: three identical refusals in a row adopt the value
+  // (same escape hatch as the temperature: the reference itself may be wrong).
+  float rain_refused_value_{0.0f};
+  uint32_t rain_same_refusals_{0};
+  void save_state_(bool force);
   // True = log the pulses of the next capture (see request_raw_dump()).
   bool dump_requested_{false};
   // Number of captures left to log after the "Dump pulses" button.

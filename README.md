@@ -116,7 +116,7 @@ are what automations should bind to. Changing a name in an already-running insta
 | `Wind speed` | sensor, `wind_speed` | km/h | **0 … 180** | average wind speed, `raw / 8.333` |
 | `Wind gust` | sensor, `wind_speed` | km/h | **0 … 180** | wind gust of the frame, `raw / 1.25` (always ≥ average) |
 | `Wind direction` | sensor | ° | **0 … 359** | wind direction; the station measures 16 sectors, the frame carries a 12-bit angle |
-| `Rain total` | sensor, `precipitation` | mm | **0 … 15 209.8** | cumulative rain since the last reset, 0.233 mm per tip. Monotone: a rise of more than 5 mm between two frames, and any non-zero decrease, are rejected as corruption; a decrease to zero is accepted (battery change) |
+| `Rain total` | sensor, `precipitation` | mm | **0 … 15 209.8** | cumulative rain since the last reset, 0.233 mm per tip. Monotone: a rise of more than 5 mm between two frames, and any non-zero decrease, are rejected as corruption; a decrease to zero is accepted (battery change). The reference (rain + station ID) is kept in NVS across reboots, and three identical out-of-range frames in a row adopt the value (stale reference) |
 | `UV index` | sensor | – | **0 … 16** | UV index, `(b15 & 0x1F) − 1` |
 | `Illuminance` | sensor, `illuminance` | lx | **0 … 327 670** | illuminance; ×10 when bit 15 of the field is set |
 

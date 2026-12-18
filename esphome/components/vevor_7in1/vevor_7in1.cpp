@@ -38,6 +38,16 @@ void Vevor7in1::loop() {
     this->receiver_dumped_ = true;
     this->dump_receiver_config_();
   }
+  if (this->heartbeats_ == 1u || (this->heartbeats_ % 12u) == 0u) {
+    // What survived the reboot: setup()'s "state restored" line is emitted before the API can be
+    // reached, so the state in force is repeated here (10 s after boot, then every minute).
+    const char *src = !this->has_rain_ref_   ? "none yet"
+                      : this->has_last_frame_ ? "last frame"
+                                               : "NVS restored at boot";
+    ESP_LOGI(TAG, "state in force: rain reference %.3f mm (%s), station ID %u (%s), NVS state loaded at boot: %s",
+             this->rain_ref_mm_, src, (unsigned) this->station_id_,
+             this->station_id_ == 0 ? "learn" : "pinned", this->state_restored_ ? "yes" : "no");
+  }
   this->heartbeats_++;
 
   if (this->reported_captures_ == this->captures_) {
@@ -57,20 +67,58 @@ void Vevor7in1::loop() {
   this->reported_captures_ = this->captures_;
 }
 
-size_t Vevor7in1::build_stitched_(const std::vector<int32_t> &timings) {
+// -------------------------------------------------------------------------------------------
+// State that must survive a reboot (rain reference, station ID) — see SavedState in the header.
+// One NVS entry, written on clean shutdown and at most once per STATE_SAVE_INTERVAL_MS otherwise:
+// measured 58 reboots in 10 days on this board (~2 100 writes a year), and a flash page holds
+// ~126 entries against 100 000 rated erase cycles — nothing to worry about, unlike a per-frame
+// save (4 320 writes a day).
+// -------------------------------------------------------------------------------------------
+void Vevor7in1::save_state_(bool force) {
+  const uint32_t now = millis();
+  if (!force && this->last_state_save_ms_ != 0 &&
+      (uint32_t) (now - this->last_state_save_ms_) < STATE_SAVE_INTERVAL_MS) {
+    return;
+  }
+  this->saved_.rain_ticks = static_cast<uint16_t>(lroundf(this->rain_ref_mm_ / 0.233f));
+  this->saved_.station_id = this->station_id_;
+  const bool ok = this->pref_state_.save(&this->saved_);
+  this->last_state_save_ms_ = now;
+  if (ok) {
+    this->nvs_saves_++;
+  }
+  ESP_LOGD(TAG, "state saved: rain %.3f mm (%u ticks), station ID %u (%s, write #%u)",
+           this->rain_ref_mm_, (unsigned) this->saved_.rain_ticks,
+           (unsigned) this->saved_.station_id, ok ? "ok" : "FAILED", (unsigned) this->nvs_saves_);
+}
+
+void Vevor7in1::on_safe_shutdown() {
+  // Called by App.safe_reboot() BEFORE the chip resets: covers every software reboot (watchdog
+  // restarts, "Restart board", OTA). A hardware reset (power cut, panic) bypasses it; the
+  // throttled save is the safety net for that case.
+  if (!this->has_rain_ref_ && this->station_id_ == 0) {
+    return;  // nothing learned yet
+  }
+  this->save_state_(true);
+  ESP_LOGI(TAG, "state saved before shutdown: rain %.3f mm, station ID %u", this->rain_ref_mm_,
+           (unsigned) this->station_id_);
+}
+
+size_t Vevor7in1::build_stitched_(const int32_t *timings, size_t count) {
   // The logic lives in includes/vevor_protocol.h (stitch_fragments), testable off-hardware: here we
   // only give it a reusable buffer.
-  const size_t need = this->prev_fragment_.size() + timings.size();
+  const size_t need = this->prev_fragment_.size() + count;
   if (this->stitched_.size() < need) {
     this->stitched_.resize(need);
   }
   return vevor::stitch_fragments(this->prev_fragment_.data(), this->prev_fragment_.size(),
-                                 timings.data(), timings.size(), this->stitched_.data(),
-                                 this->stitched_.size());
+                                 timings, count, this->stitched_.data(), this->stitched_.size());
 }
 
 bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
-  const std::vector<int32_t> &timings = src.get_raw_data();
+  // Since ESPHome 2026.11 get_raw_data() returns a span; before it returned a vector reference.
+  // `const auto &` binds to either, and every use below (data/size/begin/end) is common to both.
+  const auto &timings = src.get_raw_data();
   this->captures_++;
   this->last_pulse_count_ = timings.size();
   // FAST symptom, counted on every capture: a capture too short to hold anything decodable. A
@@ -147,7 +195,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
     // 2. STITCHING, only between two burst fragments. Stitching a COMPLETE capture in front of the
     //    next one re-reads the PREVIOUS burst (measured: 60 frames for 31 distinct measurements,
     //    each TX counter twice, 20 s apart, hence outside the 5 s anti-duplicate window).
-    const size_t stitched = this->build_stitched_(timings);
+    const size_t stitched = this->build_stitched_(timings.data(), timings.size());
     rejected = 0;
     ok = vevor::decode_timings(this->stitched_.data(), stitched, vevor::PERIOD_CANDIDATES,
                                vevor::PERIOD_CANDIDATE_COUNT, this->bits_.data(),
@@ -159,7 +207,11 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
 
   // Remember the current capture as a possible fragment for the next one — ONLY if it is one: a
   // complete burst must never serve as a prefix to the next.
-  this->prev_fragment_ = fragment ? timings : std::vector<int32_t>();
+  if (fragment) {
+    this->prev_fragment_.assign(timings.begin(), timings.end());
+  } else {
+    this->prev_fragment_.clear();
+  }
 
   if (!ok) {
     return false;
@@ -168,6 +220,14 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   // RAIN CONTINUITY — state check on ALL frames (see rain_plausible in vevor_protocol.h): two
   // peaks at 7 634.5 mm under a clear sky went unstopped (the protocol plausibility gate ignores
   // rain). A frame refused here does NOT become the next reference (last_frame_ is updated after).
+  //
+  // The reference is the last accepted frame, or — before any frame of this life (just after a
+  // reboot) — the PERSISTED reference loaded from NVS at setup(). 16/12/2026: a watchdog restart
+  // left has_last_frame_ false and the first frame, a bit-15 flip carrying 7 903 mm, passed only
+  // because `known` was false. Escape hatch, same shape as the temperature one: a value refused
+  // three times in a row is adopted — the reference itself may be wrong (stale NVS after a power
+  // cut, or a corrupted value accepted earlier), which used to mute the rain until the 30 min
+  // MASKED restart.
   {
     vevor::Frame f;
     vevor::Frame previous;
@@ -178,17 +238,34 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
       if (this->has_last_frame_ && vevor::decode(this->last_frame_, previous, &reason)) {
         previous_value = previous.rain_mm;
         known = true;
+      } else if (this->has_rain_ref_) {
+        previous_value = this->rain_ref_mm_;
+        known = true;
       }
       if (!vevor::rain_plausible(f.rain_mm, previous_value, known)) {
-        this->rain_rejected_++;
-        // The RAW bytes in the message: without them the frame is blocked with no way to know why,
-        // which is exactly what we want to understand.
-        const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
+        if (this->rain_same_refusals_ > 0 &&
+            std::fabs(f.rain_mm - this->rain_refused_value_) < 0.0005f) {
+          this->rain_same_refusals_++;
+        } else {
+          this->rain_refused_value_ = f.rain_mm;
+          this->rain_same_refusals_ = 1;
+        }
+        if (this->rain_same_refusals_ < 3) {
+          this->rain_rejected_++;
+          // The RAW bytes in the message: without them the frame is blocked with no way to know why,
+          // which is exactly what we want to understand.
+          const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
+          ESP_LOGW(TAG,
+                   "rain refused: %.3f mm while the previous value was %.3f mm (rise %+.3f mm, "
+                   "max +%.1f mm; non-zero fall) — raw: %s",
+                   f.rain_mm, previous_value, f.rain_mm - previous_value,
+                   (double) vevor::RAIN_MAX_RISE_MM, bytes.c_str());
+          return false;
+        }
         ESP_LOGW(TAG,
-                 "rain refused: %.1f mm while the previous frame gave %.1f mm (rise "
-                 "physiquement impossible) — bruts : %s",
-                 f.rain_mm, previous_value, bytes.c_str());
-        return false;
+                 "rain: 3 frames in a row at %.3f mm against a reference of %.3f mm — reference "
+                 "discarded, value adopted (the reference was wrong)",
+                 f.rain_mm, previous_value);
       }
     }
   }
@@ -260,6 +337,22 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   this->last_frame_ms_ = millis();
   this->has_last_frame_ = true;
 
+  // Rain reference for the NEXT frame: same acceptance point as last_frame_ (a frame refused
+  // further down never moves it). In RAM every time, in NVS at most once per
+  // STATE_SAVE_INTERVAL_MS — and exactly on shutdown (on_safe_shutdown).
+  {
+    vevor::Frame f;
+    const char *reason = "";
+    if (vevor::decode(raw, f, &reason)) {
+      this->rain_same_refusals_ = 0;
+      if (!this->has_rain_ref_ || f.rain_mm != this->rain_ref_mm_) {
+        this->rain_ref_mm_ = f.rain_mm;
+        this->has_rain_ref_ = true;
+        this->save_state_(false);
+      }
+    }
+  }
+
   this->decoded_++;
   // Station identity, THE filter. 0 = learn: the first valid frame is adopted and logged. Any other
   // value PINS a station: every other ID is dropped, which is how a neighbour's station stays out.
@@ -268,6 +361,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   const uint16_t frame_id = (uint16_t) (((uint16_t) raw[2] << 8) | raw[3]);
   if (this->station_id_ == 0) {
     this->station_id_ = frame_id;
+    this->save_state_(true);   // rare (first boot, new batteries): persist the learned pin at once
     ESP_LOGI(TAG, "station: ID learned %u (0x%04x) — it changes with the batteries",
              (unsigned) frame_id, (unsigned) frame_id);
   } else if (frame_id != this->station_id_) {
@@ -338,7 +432,10 @@ void Vevor7in1::set_parameter(uint8_t p, float value) {
     // apply to an identity. A pinned ID is a filter, not a delay.
     const float arrondi = value < 0.0f ? 0.0f : value + 0.5f;
     const uint32_t id = arrondi > 65535.0f ? 65535u : static_cast<uint32_t>(arrondi);
-    this->station_id_ = static_cast<uint16_t>(id);
+    if (this->station_id_ != static_cast<uint16_t>(id)) {
+      this->station_id_ = static_cast<uint16_t>(id);
+      this->save_state_(false);   // the new pin survives the next reboot
+    }
     this->foreign_id_warned_ = false;  // a new pin deserves its own warning
     ESP_LOGI(TAG, "station: ID %s", id == 0 ? "back to learning" : "forced");
     return;

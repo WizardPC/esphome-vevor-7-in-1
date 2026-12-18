@@ -4,12 +4,18 @@
 # Python required: >= 3.12 (tools/analyze_stream.py uses nested-quote f-strings,
 # PEP 701; `str | None` annotations already require >= 3.10).
 # The project's venv (.venv) runs 3.13.
-esphome==2026.9.1
+esphome==2026.12.1
+# Note (18/12/2026): from 2026.11 on, remote_base dumper tables are sized at code generation
+# (remote_base.add_dumper): the component takes that path when the running ESPHome has it, and
+# keeps the old register_dumper(this) path on older versions. The local cc1101 fork still builds
+# against this release (dev note: esphome/components/cc1101/README-LOCAL.md).
 # Version ACTUALLY installed in .venv; pinned because its "coroutine or object"
 # returns (subscribe_logs/subscribe_states/button_command) are worked around by _common.maybe_await.
-aioesphomeapi==46.3.0
+aioesphomeapi==46.34.0
 # Required by tools/serial_log.py (USB fallback when the board is unreachable) — 3.5 installed.
 pyserial>=3.5
 
 # Off-hardware tests (C++ compiled with no board): compiler inside a separate venv.
 #   python -m venv .venv-dev && .venv-dev/bin/pip install ziglang
+# ziglang: 0.17.1 installed (was 0.16.0).
+ziglang>=0.17.1
