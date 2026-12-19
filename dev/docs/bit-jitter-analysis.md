@@ -210,9 +210,10 @@ count on the six real bursts is **4 of 6**. The regression test asserts exactly 
 `VEVOR_CAPTURE_ATTENDUES = 4`, with bursts 2 and 3 as the documented counter-examples — so a change
 that drops a decodable burst is a failure, not a silent pass.
 
-The continuity gate on repaired frames (same station, temperature within 1 °C, humidity within 5 %)
-is kept in the component. Measured fabrication rate is 0/200, so it is a **precaution at zero cost**,
-not a measured necessity — and it is documented as such.
+The continuity gate on repaired frames is kept in the component. It was first seen as a precaution
+(0 fabricated out of 200 random payloads), but noisy copies of VALID frames do yield false repairs: since
+20/12/2026 it also covers wind, gust, UV and light, and the repairs run only when no period decodes
+directly (`firmware-design-notes.md`).
 
 Still open, unchanged: the strict bit-clock recovery of step 2, which remains research.
 

@@ -89,6 +89,9 @@ asserts precisely that — a published frame is either the true frame, or refuse
   the checksum discriminating. The honest bound is the zero-wind test: nothing false is published on
   the two zero-wind frames, and everything false elsewhere is caught by the rain guard — that is a
   measurement on three frames, not a proof for all payloads.
+- Since 20/12/2026 a repaired frame must also agree with the last accepted one on wind, gust, UV and
+  light (`continuity_ok`): the `46,0 / 102,4` frame would now be refused after a calm one, even if a
+  repair produced it again. A false value close to the previous one still passes.
 - The upstream project (rtl_433 `vevor_7in1.c`) has no repair and no plausibility gate at all:
   users report "nonsense packets" (issue #3428, and #3020's comments), where the values are doubled
   (humidity 188 %, direction 3838°) — our gate refuses those. Our defect is the opposite: a

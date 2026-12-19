@@ -253,6 +253,15 @@ component itself owns (`number/`, `button/`).
   are protected as well. A repaired frame is still dropped whole, because the rain is what betrays a
   misplaced repair (zero-wind-fabrication.md). Known limit: the temperature has no reference after a
   reboot, so the first frame is taken as it comes.
+* **Repaired frames — reworked 20/12/2026.** The repairs run only once NO period decodes directly:
+  before, a repair at the first period tried won over an exact frame at the next one (240 000
+  noisy synthetic bursts: 6 555 moved from repaired to direct; of those, 366 went from false to exact
+  and 8 from exact to false). A repaired frame is then compared with the last accepted one on every
+  measurement except the wind direction, which really swings, and rain, which has its gate
+  (`continuity_ok`: limits about twice the largest step of a clean hour). Without an accepted frame in
+  the last 10 min (boot, long outage), the third consistent repaired frame in a row is accepted
+  (`RepairStreak`), so a link yielding only repaired frames still publishes. While the reference is
+  recent there is no such way out, on purpose: the false 46.0 / 102.4 km/h repeated for up to 41 min.
 * **ESPHome >= 2026.11: the dumper table is sized at code generation.** `register_dumper()` is no
   longer a template accepting any type; `remote_base.add_dumper(receiver, dumper)` in `__init__.py`
   reserves the slot and `set_dumpers()` installs the table, so `setup()` only keeps

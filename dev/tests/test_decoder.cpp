@@ -384,8 +384,8 @@ static void test_period_selection() {
       continue;
     }
     period_used = s.period_us * 10;
-    const bool ok = vevor::try_period(s.timings, s.count, s.period_us * 10, bits.data(),
-                                           bits.size(), raw, &inverted, nullptr, nullptr);
+    const bool ok = vevor::try_period(s.timings, s.count, s.period_us * 10, false, bits.data(),
+                                      bits.size(), raw, &inverted, nullptr);
     expect(ok, std::string(s.name) + " : decodable with the ONLY candidate " +
                    std::to_string(s.period_us) + " us");
     if (s.period_us == 88 || s.period_us == 89 || s.period_us == 87) {
@@ -412,20 +412,20 @@ static void test_period_selection() {
   // `decode_timings` measures the period first, so using it here would test the measurement,
   // not the fallback.
   period_used = 0;
-  expect(!vevor::try_period(long_frame->timings, long_frame->count, seul88[0] * 10, bits.data(),
-                                 bits.size(), raw, &inverted, nullptr, nullptr),
+  expect(!vevor::try_period(long_frame->timings, long_frame->count, seul88[0] * 10, true, bits.data(),
+                            bits.size(), raw, &inverted, nullptr),
          "long burst: candidate 88 ALONE fails (it is really period-sensitive)");
   bool reussi = false;
   for (int32_t p : without90) {
-    if (vevor::try_period(long_frame->timings, long_frame->count, p * 10, bits.data(), bits.size(),
-                               raw, &inverted, nullptr, nullptr)) {
+    if (vevor::try_period(long_frame->timings, long_frame->count, p * 10, true, bits.data(),
+                          bits.size(), raw, &inverted, nullptr)) {
       reussi = true;
     }
   }
   expect(!reussi, "long burst: without candidate 90, no candidate decodes (88 and 87 fail)");
   period_used = 0;
-  expect(vevor::try_period(long_frame->timings, long_frame->count, 90 * 10, bits.data(), bits.size(),
-                                raw, &inverted, nullptr, nullptr),
+  expect(vevor::try_period(long_frame->timings, long_frame->count, 90 * 10, false, bits.data(),
+                           bits.size(), raw, &inverted, nullptr),
          "long burst: the scan CONTINUES after 88 fails and reaches 90 (candidate 90 "
          "decodes it)");
   // The production path decodes it by the MEASURED period: the fixed grid is now only a
@@ -976,6 +976,130 @@ static void test_gates() {
   expect(wrong == 0, "held rain: " + std::to_string(wrong) + " of 65279 totals altered");
 }
 
+// --- Repaired frames: direct decoding wins, and a repair needs a reference -------
+static void test_repaired_frames() {
+  printf("Repaired frames: direct decoding first, then a reference\n");
+  std::vector<uint8_t> bits(vevor::MAX_BITS);
+  uint8_t raw[vevor::FRAME_BYTES];
+  int32_t period = 0;
+  bool inverted = false;
+  bool repaired = true;
+  size_t rejected = 0;
+
+  // Noisy synthetic burst (86.6 us). At 90 us, the first fallback, only a repair comes out, and it is
+  // FALSE (direction 307 instead of 306 degrees, rain 15 210 mm); 88 us gives the exact frame.
+  const uint8_t sent[vevor::FRAME_BYTES] = {0xAA, 0x00, 0x84, 0xCB, 0x16, 0x01, 0x4C, 0x21, 0x01, 0xF1, 0x2F,
+                                            0x02, 0x32, 0x01, 0xFF, 0x09, 0x39, 0x99, 0x76, 0x23, 0x77};
+  const int32_t burst[] = {
+      78, -88, 87, -116, 86, -79, 80, -84, 82, -77, 73, -90, 74, -87, 73, -79, 72, -80,
+      84, -93, 105, -66, 74, -76, 186, -179, 82, -81, 92, -185, 70, -99, 75, -83, 106, -165,
+      95, -96, 96, -101, 71, -80, 79, -776, 91, -334, 73, -184, 179, -167, 78, -87, 184, -259,
+      63, -85, 184, -719, 84, -102, 77, -188, 181, -343, 103, -341, 77, -598, 421, -261, 75, -165,
+      78, -104, 342, -511, 68, -238, 164, -150, 97, -690, 758, -355, 93, -175, 92, -182, 242, -158,
+      167, -168, 171, -166, 92, -86, 260, -75, 158, -269, 79, -249, 158, -95, 268, -76, 262};
+  const size_t burst_count = sizeof(burst) / sizeof(burst[0]);
+  expect(!vevor::try_period(burst, burst_count, 900, false, bits.data(), bits.size(), raw, &inverted,
+                            nullptr) &&
+             vevor::try_period(burst, burst_count, 900, true, bits.data(), bits.size(), raw, &inverted,
+                               nullptr) &&
+             std::memcmp(raw, sent, vevor::FRAME_BYTES) != 0,
+         "90 us: no direct frame, and the repair is false");
+  expect(vevor::decode_timings(burst, burst_count, vevor::PERIOD_CANDIDATES, vevor::PERIOD_CANDIDATE_COUNT,
+                               bits.data(), bits.size(), raw, &period, &inverted, &rejected, &repaired) &&
+             !repaired && std::memcmp(raw, sent, vevor::FRAME_BYTES) == 0,
+         "a direct frame at another period wins over the repair");
+
+  // A payload one bit short: what the previous burst left in the buffer must not change the result.
+  std::vector<uint8_t> stream;
+  for (uint8_t byte : vevor::SYNC_WORD) {
+    for (int k = 7; k >= 0; k--) stream.push_back((byte >> k) & 1);
+  }
+  const size_t payload = stream.size();
+  for (uint8_t byte : sent) {
+    for (int k = 7; k >= 0; k--) stream.push_back((byte >> k) & 1);
+  }
+  const size_t full = stream.size();
+  uint8_t after_zero[vevor::FRAME_BYTES]{};
+  uint8_t after_one[vevor::FRAME_BYTES]{};
+  stream[full - 1] = 0;
+  const bool ok_zero = vevor::repair_by_insertion(stream.data(), full - 1, payload, after_zero);
+  stream[full - 1] = 1;
+  const bool ok_one = vevor::repair_by_insertion(stream.data(), full - 1, payload, after_one);
+  expect(ok_zero && ok_one && std::memcmp(after_zero, sent, vevor::FRAME_BYTES) == 0 &&
+             std::memcmp(after_one, sent, vevor::FRAME_BYTES) == 0,
+         "last bit missing: repaired, whatever lies past the stream");
+
+  vevor::Frame ref;
+  ref.id = 1;
+  ref.temp_c = 15.0f;
+  ref.humidity = 60;
+  ref.wind_kmh = 5.0f;
+  ref.gust_kmh = 8.0f;
+  ref.uv_index = 2;
+  ref.lux = 30000;
+  const auto ok_with = [&](void (*change)(vevor::Frame &)) {
+    vevor::Frame f = ref;
+    change(f);
+    return vevor::continuity_ok(f, ref);
+  };
+  expect(ok_with([](vevor::Frame &f) {
+           f.temp_c += 0.2f; f.humidity += 3; f.wind_kmh += 7.4f; f.gust_kmh += 8.0f; f.uv_index++; f.lux -= 2880;
+         }), "largest steps of a clean hour: accepted");
+  expect(!ok_with([](vevor::Frame &f) { f.id = 2; }), "other station: refused");
+  expect(!ok_with([](vevor::Frame &f) { f.temp_c += 1.2f; }), "temperature +1.2 C: refused");
+  expect(!ok_with([](vevor::Frame &f) { f.humidity -= 6; }), "humidity -6: refused");
+  expect(!ok_with([](vevor::Frame &f) { f.wind_kmh = 46.0f; }), "wind 46.0 km/h (production defect): refused");
+  expect(!ok_with([](vevor::Frame &f) { f.gust_kmh = 102.4f; }), "gust 102.4 km/h (production defect): refused");
+  expect(!ok_with([](vevor::Frame &f) { f.uv_index += 7; }), "UV +7: refused");
+  expect(!ok_with([](vevor::Frame &f) { f.lux = 79674; }), "+49 674 lx: refused");
+  expect(!ok_with([](vevor::Frame &f) { f.lux = 0; }), "full sun to darkness: refused");
+
+  // repair_gate: `tx` makes each call a new emission.
+  const uint32_t slot = 20000;
+  const uint32_t old = vevor::RepairStreak::MAX_AGE_MS + 1;
+  vevor::RepairStreak r;
+  vevor::Frame f = ref;
+  expect(vevor::repair_gate(r, f, ref, true, slot, slot), "recent reference, consistent: accepted at once");
+  f.wind_kmh = 46.0f;
+  bool accepted = false;
+  for (int i = 1; i <= 10; i++) {
+    f.tx_counter = (uint8_t) (i * 39);
+    accepted |= vevor::repair_gate(r, f, ref, true, i * slot, i * slot);
+  }
+  expect(!accepted, "recent reference, same false wind ten times: never accepted");
+
+  for (const bool known : {false, true}) {
+    r = vevor::RepairStreak{};
+    f = ref;
+    f.temp_c = 25.0f;
+    for (int i = 1; i <= 3; i++) {
+      f.tx_counter = (uint8_t) (i * 39);
+      expect(vevor::repair_gate(r, f, ref, known, old, i * slot) == (i == 3),
+             "no reference, or too old: third consistent repaired frame accepted");
+    }
+  }
+  r = vevor::RepairStreak{};
+  accepted = false;
+  for (int i = 0; i < 5; i++) {
+    accepted |= vevor::repair_gate(r, f, ref, false, 0, i * 50);
+  }
+  expect(!accepted, "one emission delivered five times counts once");
+  r = vevor::RepairStreak{};
+  for (int i = 1; i <= 6; i++) {
+    f.tx_counter = (uint8_t) (i * 39);
+    f.rain_mm = (i % 2) != 0 ? 59.2f : 7634.5f;
+    accepted |= vevor::repair_gate(r, f, ref, false, 0, i * slot);
+  }
+  expect(!accepted, "rain that jumps between repaired frames: never accepted");
+  r = vevor::RepairStreak{};
+  f.rain_mm = 59.2f;
+  for (int i = 1; i <= 4; i++) {
+    f.tx_counter = (uint8_t) (i * 39);
+    accepted |= vevor::repair_gate(r, f, ref, false, 0, i * old);
+  }
+  expect(!accepted, "repaired frames more than 10 min apart do not confirm each other");
+}
+
 int main() {
   printf("=== Vevor 7-in-1 decoder tests (no hardware) ===\n\n");
   test_vectors();
@@ -997,6 +1121,7 @@ int main() {
   test_watch_policy();
   test_station_votes();
   test_gates();
+  test_repaired_frames();
 
   printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
   if (g_failures == 0) {
