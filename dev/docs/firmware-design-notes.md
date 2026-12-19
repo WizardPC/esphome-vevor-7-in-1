@@ -240,10 +240,19 @@ component itself owns (`number/`, `button/`).
   entry `{rain_ticks, station_id}` is written in `on_safe_shutdown()` (called by
   `App.safe_reboot()`: every software reboot passes there — watchdog, Restart board, OTA), from
   `loop()` at most once per 5 min when the rain moved (so the end of a shower is written too), and
-  immediately, flash sync included, when the station ID changes. It is loaded in `setup()`. Escape
-  hatch: three identical refusals adopt the value (same shape as the temperature gate), so a stale
-  NVS reference cannot mute the rain either. Cost: one write per reboot (58 measured in 10 days) or
+  immediately, flash sync included, when the station ID changes. It is loaded in `setup()`. A stale
+  NVS reference cannot mute the rain: see the next point. Cost: one write per reboot (58 measured in 10 days) or
   at most 288/day while raining — ~126 entries per flash page, 100 000 rated erase cycles.
+* **Rain and temperature gates — reworked 19/12/2026.** Both share `RefusalStreak`: the third refused
+  value in a row that AGREES with the one before it is adopted. Agrees, not equals: asking for
+  equality refused every frame after an outage for as long as it kept raining (simulated: 0 frame
+  accepted in 500). One emission counts once, so the deduplication runs before the gates and covers
+  refused frames too. The allowed rise grows with the time since the last accepted rain, capped at
+  25 mm so that a flipped bit 7 (+29.8 mm) never fits. A refused rain no longer drops a direct frame:
+  it goes on with the last good total, written by the component (`set_rain`) so that older YAML files
+  are protected as well. A repaired frame is still dropped whole, because the rain is what betrays a
+  misplaced repair (zero-wind-fabrication.md). Known limit: the temperature has no reference after a
+  reboot, so the first frame is taken as it comes.
 * **ESPHome >= 2026.11: the dumper table is sized at code generation.** `register_dumper()` is no
   longer a template accepting any type; `remote_base.add_dumper(receiver, dumper)` in `__init__.py`
   reserves the slot and `set_dumpers()` installs the table, so `setup()` only keeps

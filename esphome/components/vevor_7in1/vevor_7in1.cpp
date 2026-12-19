@@ -265,141 +265,107 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
     return false;
   }
 
-  // RAIN CONTINUITY — state check on ALL frames (see rain_plausible in vevor_protocol.h): two
-  // peaks at 7 634.5 mm under a clear sky went unstopped (the protocol plausibility gate ignores
-  // rain). A frame refused here does NOT become the next reference (last_frame_ is updated after).
-  //
-  // The reference is the last accepted frame, or — before any frame of this life (just after a
-  // reboot) — the PERSISTED reference loaded from NVS at setup(). 16/12/2026: a watchdog restart
-  // left has_last_frame_ false and the first frame, a bit-15 flip carrying 7 903 mm, passed only
-  // because `known` was false. Escape hatch, same shape as the temperature one: a value refused
-  // three times in a row is adopted — the reference itself may be wrong (stale NVS after a power
-  // cut, or a corrupted value accepted earlier), which used to mute the rain until the 30 min
-  // MASKED restart.
-  {
-    vevor::Frame f;
-    vevor::Frame previous;
-    const char *reason = "";
-    if (vevor::decode(raw, f, &reason)) {
-      float previous_value = 0.0f;
-      bool known = false;
-      if (this->has_last_frame_ && vevor::decode(this->last_frame_, previous, &reason)) {
-        previous_value = previous.rain_mm;
-        known = true;
-      } else if (this->has_rain_ref_) {
-        previous_value = this->rain_ref_mm_;
-        known = true;
-      }
-      if (!vevor::rain_plausible(f.rain_mm, previous_value, known)) {
-        if (this->rain_same_refusals_ > 0 &&
-            std::fabs(f.rain_mm - this->rain_refused_value_) < 0.0005f) {
-          this->rain_same_refusals_++;
-        } else {
-          this->rain_refused_value_ = f.rain_mm;
-          this->rain_same_refusals_ = 1;
-        }
-        if (this->rain_same_refusals_ < 3) {
-          this->rain_rejected_++;
-          // The RAW bytes in the message: without them the frame is blocked with no way to know why,
-          // which is exactly what we want to understand.
-          const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
-          ESP_LOGW(TAG,
-                   "rain refused: %.3f mm while the previous value was %.3f mm (rise %+.3f mm, "
-                   "max +%.1f mm; non-zero fall) — raw: %s",
-                   f.rain_mm, previous_value, f.rain_mm - previous_value,
-                   (double) vevor::RAIN_MAX_RISE_MM, bytes.c_str());
-          return false;
-        }
-        ESP_LOGW(TAG,
-                 "rain: 3 frames in a row at %.3f mm against a reference of %.3f mm — reference "
-                 "discarded, value adopted (the reference was wrong)",
-                 f.rain_mm, previous_value);
-      }
-    }
+  // The same burst is regularly delivered twice by the RMT: two frames identical byte for byte a
+  // few tens of milliseconds apart are the same measurements read twice. BEFORE the gates, and
+  // against the last frame RECEIVED: a refused burst delivered twice is still one refusal.
+  const uint32_t now = millis();
+  if (this->has_last_received_ && now - this->last_received_ms_ < DUP_WINDOW_MS &&
+      memcmp(this->last_received_, raw, vevor::FRAME_BYTES) == 0) {
+    this->duplicates_++;
+    ESP_LOGD(TAG, "duplicate ignored (same frame as the previous one, %u ms earlier)",
+             (unsigned) (now - this->last_received_ms_));
+    return false;
   }
+  memcpy(this->last_received_, raw, vevor::FRAME_BYTES);
+  this->last_received_ms_ = now;
+  this->has_last_received_ = true;
 
-  // TEMPERATURE CONTINUITY — same shape as the rain gate above, and for the same reason: a repaired
-  // frame whose checksum still holds can fabricate an absurd temperature (measured 39.1 C against a
-  // reading of 13 C on 07/10/2026, every other field of the same raw frame plausible). Escape hatch:
-  // the same out-of-range value refused three times in a row is accepted, so a real step change is
-  // never blocked for ever.
-  {
-    vevor::Frame f;
-    vevor::Frame previous;
-    const char *reason = "";
-    if (vevor::decode(raw, f, &reason)) {
-      if (this->temp_rejected_ > 0 && std::fabs(f.temp_c - this->temp_refused_value_) < 0.5f) {
-        this->temp_same_refusals_++;
-      } else {
-        this->temp_same_refusals_ = 0;
-      }
-      float previous_value = 0.0f;
-      bool known = false;
-      if (this->has_last_frame_ && vevor::decode(this->last_frame_, previous, &reason)) {
-        previous_value = previous.temp_c;
-        known = true;
-      }
-      if (!vevor::temp_plausible(f.temp_c, previous_value, known) && this->temp_same_refusals_ < 3) {
-        this->temp_rejected_++;
-        this->temp_refused_value_ = f.temp_c;
-        const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
-        ESP_LOGW(TAG,
-                 "temperature refused: %.1f C while the previous frame gave %.1f C "
-                 "(jump > %.1f C) — raw: %s",
-                 f.temp_c, previous_value, (double) vevor::TEMP_JUMP_MAX_C, bytes.c_str());
-        return false;
-      }
-    }
+  vevor::Frame f;
+  vevor::Frame previous;
+  const char *reason = "";
+  if (!vevor::decode(raw, f, &reason)) {
+    return false;  // never happens: decode_timings() only returns frames that pass it
+  }
+  const bool has_previous =
+      this->has_last_frame_ && vevor::decode(this->last_frame_, previous, &reason);
+
+  // TEMPERATURE CONTINUITY: a repaired frame whose checksum still holds can fabricate an absurd
+  // temperature (measured 39.1 C against a reading of 13 C on 07/10/2026, every other field of the
+  // same raw frame plausible). The whole frame is dropped. RefusalStreak is the way out.
+  const float previous_temp = has_previous ? previous.temp_c : 0.0f;
+  if (!vevor::temp_gate(this->temp_streak_, f.temp_c, previous_temp, has_previous, now, raw[18])) {
+    this->temp_rejected_++;
+    const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
+    ESP_LOGW(TAG,
+             "temperature refused: %.1f C while the previous frame gave %.1f C "
+             "(jump > %.1f C) — raw: %s",
+             f.temp_c, previous_temp, (double) vevor::TEMP_JUMP_MAX_C, bytes.c_str());
+    return false;
   }
 
   // CONTINUITY GUARD, for REPAIRED frames only: published only if consistent with the last accepted
   // frame (same station, measurements that do not jump from burst to burst). On 200 random payloads
   // it fabricated none: a zero-cost precaution; direct frames are exempt.
-  if (repaired) {
-    vevor::Frame f;
-    vevor::Frame previous;
-    const char *reason = "";
-    const bool reference =
-        this->has_last_frame_ && vevor::decode(this->last_frame_, previous, &reason);
-    if (vevor::decode(raw, f, &reason) && reference && !vevor::continuity_ok(f, previous)) {
-      this->repairs_rejetees_++;
-      ESP_LOGD(TAG,
-               "repaired frame REFUSED by the continuity guard (station or measurements "
-               "inconsistent with the previous frame)");
-      return false;
-    }
-    this->repairs_++;
-  }
-
-  // The same burst is regularly delivered twice by the RMT: two frames identical byte for byte a
-  // few tens of milliseconds apart are the same measurements read twice. Only the first is
-  // triggered.
-  if (this->has_last_frame_ && (uint32_t) (millis() - this->last_frame_ms_) < DUP_WINDOW_MS &&
-      memcmp(this->last_frame_, raw, vevor::FRAME_BYTES) == 0) {
-    this->duplicates_++;
-    ESP_LOGD(TAG, "duplicate ignored (same frame as the previous one, %u ms earlier)",
-             (unsigned) (millis() - this->last_frame_ms_));
+  if (repaired && has_previous && !vevor::continuity_ok(f, previous)) {
+    this->repairs_rejetees_++;
+    ESP_LOGD(TAG,
+             "repaired frame REFUSED by the continuity guard (station or measurements "
+             "inconsistent with the previous frame)");
     return false;
   }
-  memcpy(this->last_frame_, raw, vevor::FRAME_BYTES);
-  this->last_frame_ms_ = millis();
-  this->has_last_frame_ = true;
-  this->reference_station_ = frame_id;
 
-  // Rain reference for the NEXT frame: same acceptance point as last_frame_ (a frame refused
-  // further down never moves it). In RAM every time; loop() and on_safe_shutdown() write it to NVS.
-  {
-    vevor::Frame f;
-    const char *reason = "";
-    if (vevor::decode(raw, f, &reason)) {
-      this->rain_same_refusals_ = 0;
-      if (!this->has_rain_ref_ || f.rain_mm != this->rain_ref_mm_) {
-        this->rain_ref_mm_ = f.rain_mm;
-        this->has_rain_ref_ = true;
-        this->state_dirty_ = true;
-      }
+  // RAIN CONTINUITY: two peaks at 7 634.5 mm under a clear sky went unstopped (the protocol
+  // plausibility gate ignores rain). The reference is the last ACCEPTED rain, restored from NVS
+  // after a reboot: on 16/12/2026 a bit-15 flip carrying 7 903 mm passed because the first frame
+  // after a restart had nothing to be compared with. RefusalStreak is the way out.
+  //
+  // A refusal withholds the RAIN only: the other measurements of a direct frame are good, and the
+  // frame goes on with the last good total in place of the refused one. Done here and not in the
+  // YAML, so that an installation with an older YAML cannot publish a refused value. A REPAIRED
+  // frame is dropped whole: there, an absurd rain means the repair landed in the wrong place and the
+  // wind is false too (dev/docs/zero-wind-fabrication.md).
+  const uint32_t rain_age_ms = now - this->rain_ref_ms_;
+  const bool rain_ok = vevor::rain_gate(this->rain_streak_, f.rain_mm, this->rain_ref_mm_,
+                                        this->has_rain_ref_, rain_age_ms, now, raw[18]);
+  if (!rain_ok) {
+    this->rain_rejected_++;
+    // The RAW bytes in the message: without them there is no way to know why it was refused.
+    const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
+    ESP_LOGW(TAG,
+             "rain refused: %.3f mm while the reference is %.3f mm (change %+.3f mm, allowed 0 to "
+             "+%.1f mm), %s — raw: %s",
+             f.rain_mm, this->rain_ref_mm_, f.rain_mm - this->rain_ref_mm_,
+             (double) vevor::rain_max_rise(rain_age_ms),
+             repaired ? "repaired frame dropped" : "rest of the frame kept", bytes.c_str());
+    if (repaired) {
+      return false;
+    }
+    vevor::set_rain(raw, this->rain_ref_mm_);
+  } else {
+    if (!vevor::rain_plausible(f.rain_mm, this->rain_ref_mm_, this->has_rain_ref_, rain_age_ms)) {
+      ESP_LOGW(TAG,
+               "rain: %u consistent frames in a row, now %.3f mm, against a reference of %.3f mm — "
+               "reference discarded, value adopted",
+               (unsigned) vevor::RefusalStreak::NEEDED, f.rain_mm, this->rain_ref_mm_);
+    }
+    // Reference for the NEXT frame. In RAM every time; loop() and on_safe_shutdown() write it to NVS.
+    this->rain_streak_ = vevor::RefusalStreak{};
+    this->rain_ref_ms_ = now;
+    if (!this->has_rain_ref_ || f.rain_mm != this->rain_ref_mm_) {
+      this->rain_ref_mm_ = f.rain_mm;
+      this->has_rain_ref_ = true;
+      this->state_dirty_ = true;
     }
   }
+
+  // Accepted.
+  if (repaired) {
+    this->repairs_++;
+  }
+  this->temp_streak_ = vevor::RefusalStreak{};
+  memcpy(this->last_frame_, raw, vevor::FRAME_BYTES);
+  this->has_last_frame_ = true;
+  this->reference_station_ = frame_id;
 
   this->decoded_++;
   this->frames_++;
@@ -481,8 +447,8 @@ void Vevor7in1::change_station_(uint16_t id) {
     // ones. Kept while learning (id 0), since the same station may well be learned again.
     this->has_last_frame_ = false;
     this->has_rain_ref_ = false;
-    this->rain_same_refusals_ = 0;
-    this->temp_same_refusals_ = 0;
+    this->rain_streak_ = vevor::RefusalStreak{};
+    this->temp_streak_ = vevor::RefusalStreak{};
     this->window_count_ = 0;
   }
   this->foreign_id_warned_ = false;  // a new pin deserves its own warning

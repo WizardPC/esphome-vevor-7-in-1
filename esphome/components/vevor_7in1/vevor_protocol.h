@@ -77,38 +77,93 @@ inline bool continuity_ok(const Frame &f, const Frame &previous) {
 static constexpr float WIND_LIMIT_KMH = 180.0f;
 static constexpr float WIND_LIMIT_MARGE_KMH = 0.01f;
 
-// Rain gate, per the reference decoder: rain only rises, or resets to zero after a battery change;
-// any non-zero decrease is corruption even with a valid checksum. Zero is accepted on a single
-// frame (the reference asks three). Never bound the decrease instead of this rule.
+// Rain gate: rain only rises. ANY decrease is refused, zero included: a real counter reset repeats
+// itself and goes through RefusalStreak, as the reference decoder asks (three frames for a zero).
 //
 // The rise bound is physical: the gauge tips 0.233 mm, so +5 mm between two 20 s bursts = 21 tips =
-// 15 mm/min — beyond any real rain. Do not tighten without a sustained real-rain measurement.
+// 15 mm/min — beyond any real rain. After an outage it grows by 1 mm/min (60 mm/h), capped at 25 mm:
+// below the 29.8 mm of a flipped bit 7, so the large corruptions stay out however long the outage.
 static constexpr float RAIN_MAX_RISE_MM = 5.0f;
-
-// `known` = a previous accepted frame to compare against. Without a reference, accept: the frame
-// already passed the header, checksum, counter and the rest of the plausibility gate.
-// A 20 s frame cannot carry a temperature step larger than this: the sensor and the air have
-// thermal mass. Measured failure, 07/10/2026: a raw frame with EVERY other field plausible carried
-// 39.1 C (bytes 03 7b = 891) while the station read 13 C — a repaired frame whose checksum still
-// held. The escape hatch lives in the component: three identical out-of-range values in a row are
-// accepted, so a genuine step change (moved sensor, cold front) is never blocked for ever.
-static constexpr float TEMP_JUMP_MAX_C = 5.0f;
-inline bool temp_plausible(float value, float previous, bool known) {
-  return !known || std::fabs(value - previous) <= TEMP_JUMP_MAX_C;
+static constexpr float RAIN_RISE_MM_PER_MIN = 1.0f;
+static constexpr float RAIN_MAX_RISE_CAP_MM = 25.0f;
+inline float rain_max_rise(uint32_t elapsed_ms) {
+  const float rise = RAIN_MAX_RISE_MM + RAIN_RISE_MM_PER_MIN * ((float) elapsed_ms / 60000.0f);
+  return rise < RAIN_MAX_RISE_CAP_MM ? rise : RAIN_MAX_RISE_CAP_MM;
 }
 
-inline bool rain_plausible(float value, float previous, bool known) {
+// `known` = a previous accepted value to compare against, `elapsed_ms` old. Without a reference,
+// accept: the frame already passed the header, checksum, counter and the plausibility gate.
+inline bool rain_plausible(float value, float previous, bool known, uint32_t elapsed_ms = 0) {
   if (value < 0.0f) {
     return false;
   }
   if (!known) {
     return true;
   }
-  if (value < previous - 0.01f) {
-    // Decrease: legitimate only towards zero (rain-counter reset).
-    return value <= 0.01f;
+  return value >= previous - 0.01f && value - previous <= rain_max_rise(elapsed_ms);
+}
+
+// A 20 s frame cannot carry a temperature step larger than this: the sensor and the air have
+// thermal mass. Measured failure, 07/10/2026: a raw frame with EVERY other field plausible carried
+// 39.1 C (bytes 03 7b = 891) while the station read 13 C — a repaired frame whose checksum still
+// held.
+static constexpr float TEMP_JUMP_MAX_C = 5.0f;
+static constexpr float TEMP_SAME_C = 0.5f;  // two refused readings this close tell the same story
+inline bool temp_plausible(float value, float previous, bool known) {
+  return !known || std::fabs(value - previous) <= TEMP_JUMP_MAX_C;
+}
+
+// Escape hatch shared by both gates: the reference itself may be wrong (stale after an outage, or
+// corrupted), so the third refused value in a row that AGREES with the one before it is adopted.
+// Agrees, not equals: while it rains the total moves between frames, and asking for equality refused
+// the rain for as long as the shower lasted. One emission counts once, however often the RMT
+// delivers it, hence the TX counter.
+struct RefusalStreak {
+  static constexpr uint8_t NEEDED = 3;
+  float value{0.0f};
+  uint32_t at_ms{0};
+  uint8_t count{0};  // 0 = the last value was accepted
+  uint8_t tx_counter{0};
+
+  // Records a refused value; true = adopt it. `agrees` compares it with `value` (see the gates).
+  bool refuse(float v, uint32_t now_ms, uint8_t tx, bool agrees) {
+    if (this->count == 0 || !agrees) {
+      this->count = 1;
+    } else if (tx != this->tx_counter && this->count < NEEDED) {
+      this->count++;
+    }
+    this->value = v;
+    this->at_ms = now_ms;
+    this->tx_counter = tx;
+    return this->count >= NEEDED;
   }
-  return (value - previous) <= RAIN_MAX_RISE_MM;
+};
+
+// The gates: true = the value may be published. They never clear the streak: the caller does, once
+// the frame is accepted for good (another guard may still drop it).
+inline bool rain_gate(RefusalStreak &streak, float value, float previous, bool known,
+                      uint32_t elapsed_ms, uint32_t now_ms, uint8_t tx) {
+  return rain_plausible(value, previous, known, elapsed_ms) ||
+         streak.refuse(value, now_ms, tx,
+                       rain_plausible(value, streak.value, true, now_ms - streak.at_ms));
+}
+
+inline bool temp_gate(RefusalStreak &streak, float value, float previous, bool known,
+                      uint32_t now_ms, uint8_t tx) {
+  return temp_plausible(value, previous, known) ||
+         streak.refuse(value, now_ms, tx, std::fabs(value - streak.value) < TEMP_SAME_C);
+}
+
+// Replaces the rain of a valid frame and keeps the frame valid (checksum redone).
+inline void set_rain(uint8_t *frame, float rain_mm) {
+  const uint16_t ticks = (uint16_t) (rain_mm / 0.233f + 0.5f);
+  frame[13] = (uint8_t) ((ticks >> 8) + 1);  // +1 per byte: see decode()
+  frame[14] = (uint8_t) ((ticks & 0xFF) + 1);
+  uint8_t sum = 0;
+  for (size_t i = 0; i < 19; i++) {
+    sum = (uint8_t) (sum + frame[i]);
+  }
+  frame[19] = sum;
 }
 
 // `in`: 21 payload bytes (sync already done by the CC1101 in packet mode).

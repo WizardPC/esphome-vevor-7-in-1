@@ -715,9 +715,8 @@ static void test_captures_reelles() {
 // Two peaks at 7634.5 mm under a clear sky (PRODUCTION), the value staying at 59.2 mm, plus
 // a halving (59.18 → 29.36 mm = 254 → 126 ticks, exactly one wrong bit) two minutes before.
 
-// The protocol gate does NOT check rain; the bound applies to the RISE only. A FALL must not
-// be rejected: the station zeroes its counter and the protocol documents a legitimate 256-tick
-// drop, so rejecting a FALL would reject every frame, forever.
+// The protocol gate does NOT check rain. Any fall is refused too; what keeps a real reset from being
+// refused for ever is RefusalStreak (test_gates).
 static void test_rain_plausible() {
   printf("Rain: physically impossible rise rejected\n");
   const float stable = 59.18f;
@@ -737,8 +736,8 @@ static void test_rain_plausible() {
   expect(!vevor::rain_plausible(29.36f, stable, true),
          "observed halving (59.18 -> 29.36 mm): REJECTED (non-zero fall = corruption)");
   expect(!vevor::rain_plausible(59.0f, stable, true), "fall of 0.2 mm: rejected");
-  expect(vevor::rain_plausible(0.0f, stable, true),
-         "counter reset to zero (battery change): accepted");
+  expect(!vevor::rain_plausible(0.0f, stable, true),
+         "fall to zero: refused on a single frame (three are needed, see test_gates)");
   expect(vevor::rain_plausible(0.2f, 0.0f, true), "first toggle after reset: accepted");
   expect(vevor::rain_plausible(7634.5f, 0.0f, false),
          "first frame, no reference: accepted (it already passed the rest of the gate)");
@@ -922,6 +921,61 @@ static void test_station_votes() {
          "ID 0 and counter 0 count like any other");
 }
 
+static void test_gates() {
+  printf("Rain and temperature gates: time, streaks, held rain\n");
+  const uint32_t minute = 60000;
+  expect(vevor::rain_plausible(69.0f, 59.0f, true, 60 * minute), "+10 mm after 1 h: accepted");
+  expect(!vevor::rain_plausible(69.0f, 59.0f, true, 20000), "+10 mm in 20 s: refused");
+  expect(!vevor::rain_plausible(59.0f + 29.8f, 59.0f, true, 0xFFFFFFFFu),
+         "flipped bit 7 (+29.8 mm): refused however long the outage");
+
+  // Both gates: adopted at exactly the third refusal.
+  vevor::RefusalStreak r;
+  vevor::RefusalStreak t;
+  for (int i = 1; i <= 3; i++) {
+    const uint32_t now = i * 20000;
+    const uint8_t tx = (uint8_t) (i * 39);
+    expect(vevor::rain_gate(r, 20.0f, 59.0f, true, now, now, tx) == (i == 3), "rain: third refusal adopts");
+    expect(vevor::temp_gate(t, 25.0f, 13.0f, true, now, tx) == (i == 3), "temperature: third refusal adopts");
+  }
+
+  r = vevor::RefusalStreak{};
+  t = vevor::RefusalStreak{};
+  for (int i = 0; i < 5; i++) {
+    expect(!vevor::rain_gate(r, 7903.0f, 59.0f, true, 20000, i * 50, 7), "rain: one emission counts once");
+    expect(!vevor::temp_gate(t, 39.1f, 13.0f, true, i * 50, 7), "temperature: one emission counts once");
+  }
+
+  r = vevor::RefusalStreak{};
+  bool adopted = false;
+  for (int i = 0; i < 3; i++) {
+    adopted = vevor::rain_gate(r, 100.0f + i * 0.233f, 59.0f, true, 20000, i * 20000, (uint8_t) (i * 39));
+  }
+  expect(adopted, "rain still falling: three different but consistent values are adopted");
+
+  r = vevor::RefusalStreak{};
+  adopted = false;
+  const float noise[] = {7903.0f, 300.0f, 4000.0f, 120.0f, 7000.0f, 30.0f};
+  for (int i = 0; i < 6; i++) {
+    adopted |= vevor::rain_gate(r, noise[i], 59.0f, true, 20000, i * 20000, (uint8_t) (i * 39));
+  }
+  expect(!adopted, "unrelated corrupted values never add up to an adoption");
+
+  // set_rain: every total survives the round trip in a frame that stays valid.
+  uint8_t raw[vevor::FRAME_BYTES] = {0xAA, 0x00, 0x84, 0xCB, 0x16, 0x02, 0x90, 0x50, 0x01, 0x01, 0x00,
+                                     0x02, 0x22, 0x01, 0xFF, 0x02, 0x31, 0xDF, 0x33, 0x5C, 0x34};
+  size_t wrong = 0;
+  for (uint32_t ticks = 0; ticks <= 0xFEFE; ticks++) {
+    vevor::Frame f;
+    const char *reason = "";
+    vevor::set_rain(raw, ticks * 0.233f);
+    if (!vevor::decode(raw, f, &reason) || f.rain_mm != ticks * 0.233f || f.id != 0x84CB) {
+      wrong++;
+    }
+  }
+  expect(wrong == 0, "held rain: " + std::to_string(wrong) + " of 65279 totals altered");
+}
+
 int main() {
   printf("=== Vevor 7-in-1 decoder tests (no hardware) ===\n\n");
   test_vectors();
@@ -942,6 +996,7 @@ int main() {
   test_reparation_vent_nul();
   test_watch_policy();
   test_station_votes();
+  test_gates();
 
   printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
   if (g_failures == 0) {

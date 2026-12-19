@@ -258,14 +258,14 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // Deliberately separate: numbers of different quality.
   uint32_t repairs_{0};
   uint32_t repairs_rejetees_{0};
-  // Frames refused because rain rose by a physically impossible jump (see rain_plausible).
-  // Separate counter: a reception fault, not a protocol rejection.
+  // Frames whose rain was refused (see rain_gate). Separate counter: a reception fault, not a
+  // protocol rejection.
   uint32_t rain_rejected_{0};
-  // Frames refused because the temperature jumped further than the air can (see temp_plausible),
-  // plus the refused value and how many times in a row it has now been seen (the escape hatch).
+  // Frames refused because the temperature jumped further than the air can (see temp_gate).
   uint32_t temp_rejected_{0};
-  float temp_refused_value_{0.0f};
-  uint32_t temp_same_refusals_{0};
+  // Refusals in a row of each gate: the way out when the reference itself is wrong.
+  vevor::RefusalStreak rain_streak_{};
+  vevor::RefusalStreak temp_streak_{};
   // --- Silent captures: the FAST symptom of a chip that stopped delivering --------------------
   // Measured on this hardware: a burst is 176-184 pulses, a FRAGMENT (the C3's RMT cuts a burst in
   // two) is ~70-96, and a DEAF chip delivers 2-7. The threshold therefore separates a fragment
@@ -290,9 +290,12 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // at all leaves it at 0, i.e. deaf.
   size_t slot_best_pulses_{0};
   size_t longest_capture_{0};
-  // Deduplication of double deliveries (see DUP_WINDOW_MS).
+  // Deduplication of double deliveries (see DUP_WINDOW_MS): last frame of our station, refused or not.
+  uint8_t last_received_[vevor::FRAME_BYTES]{};
+  uint32_t last_received_ms_{0};
+  bool has_last_received_{false};
+  // Last ACCEPTED frame, as handed to the YAML: the reference of the continuity guards.
   uint8_t last_frame_[vevor::FRAME_BYTES]{};
-  uint32_t last_frame_ms_{0};
   bool has_last_frame_{false};
 
   // --- State that must survive a reboot (NVS, see pref_state_ in setup()) ---------------------
@@ -316,13 +319,10 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   uint32_t last_state_save_ms_{0};
   uint32_t nvs_saves_{0};
   float rain_ref_mm_{0.0f};
+  uint32_t rain_ref_ms_{0};  // when it was last confirmed; 0 = boot, for a value restored from NVS
   bool has_rain_ref_{false};
   // Station that sent last_frame_ / rain_ref_mm_: they mean nothing for another one.
   uint16_t reference_station_{0};
-  // The refused rain value and its streak: three identical refusals in a row adopt the value
-  // (same escape hatch as the temperature: the reference itself may be wrong).
-  float rain_refused_value_{0.0f};
-  uint32_t rain_same_refusals_{0};
   void save_state_(bool force);
   // True = log the pulses of the next capture (see request_raw_dump()).
   bool dump_requested_{false};

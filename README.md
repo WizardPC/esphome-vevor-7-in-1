@@ -119,7 +119,7 @@ are what automations should bind to. Changing a name in an already-running insta
 | `Wind speed` | sensor, `wind_speed` | km/h | **0 … 180** | average wind speed, `raw / 8.333` |
 | `Wind gust` | sensor, `wind_speed` | km/h | **0 … 180** | wind gust of the frame, `raw / 1.25` (always ≥ average) |
 | `Wind direction` | sensor | ° | **0 … 359** | wind direction; the station measures 16 sectors, the frame carries a 12-bit angle |
-| `Rain total` | sensor, `precipitation` | mm | **0 … 15 209.8** | cumulative rain since the last reset, 0.233 mm per tip. Monotone: a rise of more than 5 mm between two frames, and any non-zero decrease, are rejected as corruption; a decrease to zero is accepted (battery change). The reference (rain + station ID) is kept in NVS across reboots, and three identical out-of-range frames in a row adopt the value (stale reference) |
+| `Rain total` | sensor, `precipitation` | mm | **0 … 15 209.8** | cumulative rain since the last reset, 0.233 mm per tip. Any decrease, or a rise of more than 5 mm between two frames (plus 1 mm per minute without reception, 25 mm at most), is refused: the last good total stays and the other measurements are still published. Three consistent refusals in a row adopt the new total (counter reset, long outage). The reference (rain + station ID) is kept in NVS across reboots |
 | `UV index` | sensor | – | **0 … 16** | UV index, `(b15 & 0x1F) − 1` |
 | `Illuminance` | sensor, `illuminance` | lx | **0 … 327 670** | illuminance; ×10 when bit 15 of the field is set |
 
@@ -146,7 +146,7 @@ Values outside the accepted ranges are **not** published: the frame is rejected 
 | `Rejected frames` | sensor (diagnostic) | – | candidates whose sync word was seen but which failed validation (checksum / counter / plausibility) — the real noise counter |
 | `RMT captures` | sensor (diagnostic) | – | bursts captured on GDO0 (0 = nothing reaches the chip) |
 | `Duplicates ignored` | sensor (diagnostic) | – | burst delivered twice by the RMT within 5 s |
-| `Last raw frame` | text_sensor (diagnostic) | – | last decoded frame, as received (21 hex bytes) |
+| `Last raw frame` | text_sensor (diagnostic) | – | last published frame (21 hex bytes), as received — except after a rain refusal, where it carries the last good total; the refused bytes are in the log |
 | `Last verdict` | text_sensor (diagnostic) | – | `ok` or a reason — verdict on the last delivered frame |
 | `Reset reason` | text_sensor (diagnostic) | – | why the ESP32 restarted (`Brownout`, `Task Watchdog`, `Panic`, `power-on event`, …) |
 
@@ -186,9 +186,10 @@ refusals, which is what to look for if the rain value ever stops moving when you
   [`dev/docs/forecast-rules.md`](dev/docs/forecast-rules.md) — with their sources — and the
   ready-to-paste dashboard card under [`examples/`](examples/).
 * **Rain jumps are refused on purpose.** The rain counter of this station has been seen jumping by
-  physically impossible amounts, so the firmware rejects a rise of more than 5 mm between two
-  frames and any non-zero decrease — both are corruption, even when the frame's checksum is valid.
-  A decrease to zero is accepted (battery change).
+  physically impossible amounts, even with a valid checksum, so the firmware refuses any decrease and
+  any rise of more than 5 mm between two frames (a little more after an outage, 25 mm at most). Only
+  the rain is held back; the other measurements are still published. A real change, such as a counter
+  reset, shows after three frames, about a minute.
 
 ---
 
