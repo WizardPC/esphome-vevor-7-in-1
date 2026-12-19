@@ -21,10 +21,12 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "esphome/core/component.h"
 #include "esphome/core/hal.h"
+#include "esphome/core/helpers.h"
 #include "esphome/core/log.h"
 #include "esphome/core/application.h"
 #include "esphome/core/preferences.h"
@@ -68,12 +70,20 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // number/ sub-platform). The component owns them; the YAML only names and bounds them.
   float get_parameter(uint8_t p) const;
   void set_parameter(uint8_t p, float value);
+  // Called whenever a setting changes, whoever changed it: a learned ID must show in the number
+  // entity just like a typed one.
+  template<typename F> void add_on_parameter_callback(F &&callback) {
+    this->parameter_callback_.add(std::forward<F>(callback));
+  }
   // Put the station filter back in learning mode: the station's ID changes at every battery change,
   // so re-learning must never require a reflash.
   void relearn_station_id();
-  // Initial pin, straight from the YAML (0 = learn). 2 is PARAM_STATION_ID in the .cpp, and the
-  // same identifier the number platform uses — the mapping lives in number/__init__.py.
-  void set_station_id(uint16_t id) { this->set_parameter(2, static_cast<float>(id)); }
+  // Initial pin, straight from the YAML (0 = learn). Runs before setup(): NVS is not open yet, so
+  // this only stores the value.
+  void set_station_id(uint16_t id) { this->station_id_ = id; }
+  // Last OTHER station confirmed on the air, 0 = none: the neighbour's, or ours under its new ID
+  // after a battery change.
+  uint16_t get_other_station_id() const { return this->other_station_id_; }
 
   // On-demand re-arm (the "Re-apply radio config" button): EXACTLY the same gesture as the
   // watchdog, so the two cannot drift apart. It also clears the silence counter: a manual re-arm
@@ -105,22 +115,27 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
     // The 20 s slot is the station's transmission period.
     this->pref_reboots_ = global_preferences->make_preference<uint32_t>(0x7A1B5747u, true);
     this->pref_reboots_.load(&this->watchdog_reboots_);
-    // State that must survive a reboot: rain reference + pinned station ID, one NVS entry. Written
-    // on clean shutdown (on_safe_shutdown) and at most once every STATE_SAVE_INTERVAL_MS —
-    // never per frame (a 20 s cadence would mean 4 320 writes a day).
+    // State that must survive a reboot: rain reference + station ID, one NVS entry (see
+    // save_state_() for when it is written).
     this->pref_state_ = global_preferences->make_preference<SavedState>(0x7A1B5748u, true);
     if (this->pref_state_.load(&this->saved_)) {
       this->state_restored_ = true;
-      this->rain_ref_mm_ = static_cast<float>(this->saved_.rain_ticks) * 0.233f;
-      this->has_rain_ref_ = true;
       // A YAML pin (set_station_id, non-zero) still wins; 0 = learn restores the last learned ID
       // instead of adopting whichever station speaks first — before, every reboot lost the pin.
       if (this->station_id_ == 0 && this->saved_.station_id != 0) {
         this->station_id_ = this->saved_.station_id;
       }
-      ESP_LOGI(TAG, "state restored: rain reference %.3f mm, station ID %u", this->rain_ref_mm_,
-               (unsigned) this->station_id_);
+      // The rain total belongs to the station that sent it: never judge another one against it.
+      if (this->station_id_ != 0 && this->saved_.station_id == this->station_id_ &&
+          this->saved_.rain_ticks != NO_RAIN_REF) {
+        this->rain_ref_mm_ = static_cast<float>(this->saved_.rain_ticks) * 0.233f;
+        this->has_rain_ref_ = true;
+        this->reference_station_ = this->station_id_;
+      }
+      ESP_LOGI(TAG, "state restored: rain reference %.3f mm (%s), station ID %u", this->rain_ref_mm_,
+               this->has_rain_ref_ ? "known" : "none", (unsigned) this->station_id_);
     }
+    this->parameter_callback_.call();   // the restored ID, for entities set up before this component
     this->set_interval("watchdog", 20000, [this]() { this->watch_radio_(); });
     // The bit period is no longer assumed: it is MEASURED on each burst (estimate_period_x10), so
     // the decoder is independent of station and board. PERIOD_CANDIDATES is only a fallback if the
@@ -139,7 +154,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // (esphome/core/application.cpp), so every software reboot — watchdog restart, "Restart board"
   // button, OTA — passes here. That is the exact moment to persist the rain reference and the
   // station ID: a hardware reset (power cut, panic) does not call it, and the throttled save in
-  // dump() covers that case with at most STATE_SAVE_INTERVAL_MS of staleness.
+  // loop() covers that case with at most STATE_SAVE_INTERVAL_MS of staleness.
   void on_safe_shutdown() override;
 
   void dump_config() override {
@@ -285,18 +300,25 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // days) or one per 5 min while raining — a few dozen page erases a year against a flash rated
   // for 100 000. Without it, the first frame after a reboot had no rain reference at all: on
   // 16/12/2026 a bit-15 flip (7 903 mm) passed the gate and stuck for 30 min.
+  // Do not change the layout: an entry of another size is not loaded, and the learned ID is lost.
   struct SavedState {
-    uint16_t rain_ticks;  // rain reference in gauge ticks (0.233 mm each)
+    uint16_t rain_ticks;  // rain reference in gauge ticks (0.233 mm each), or NO_RAIN_REF
     uint16_t station_id;
   };
+  static constexpr uint16_t NO_RAIN_REF = 0xFFFF;  // the station saturates at 0xFEFE
   static constexpr uint32_t STATE_SAVE_INTERVAL_MS = 300000;
   SavedState saved_{};
   bool state_restored_{false};   // true when setup() actually loaded the NVS entry
   ESPPreferenceObject pref_state_{};
+  // The RAM state differs from the saved one: loop() writes it as soon as the throttle allows, so the
+  // last change of a shower is not lost for want of a later one.
+  bool state_dirty_{false};
   uint32_t last_state_save_ms_{0};
   uint32_t nvs_saves_{0};
   float rain_ref_mm_{0.0f};
   bool has_rain_ref_{false};
+  // Station that sent last_frame_ / rain_ref_mm_: they mean nothing for another one.
+  uint16_t reference_station_{0};
   // The refused rain value and its streak: three identical refusals in a row adopt the value
   // (same escape hatch as the temperature: the reference itself may be wrong).
   float rain_refused_value_{0.0f};
@@ -332,8 +354,9 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   void watch_radio_();
 
   // --- Station identity filter -----------------------------------------------------------------
-  // 0 = learn: the FIRST valid frame's ID is adopted, then any OTHER ID is dropped (a neighbour's
-  // station on the same protocol). decoded_ and frames_ keep the two cases apart: a dropped frame
+  // 0 = learn: the first ID CONFIRMED by several frames (see StationVotes) is adopted and saved, and
+  // nothing is published until then; any OTHER ID is dropped (a neighbour's station on the same
+  // protocol). decoded_ and frames_ keep the two cases apart: a dropped frame
   // still proves the RECEPTION works, so the watchdog must not fight it. Settable from Home
   // Assistant (number entity) and re-learnable (button) without reflashing — the station's ID
   // changes at every battery change.
@@ -341,6 +364,11 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   uint32_t decoded_{0};          // valid frames DECODED, before the filter: the watchdog criterion
   uint32_t foreign_id_{0};     // valid frames dropped because they are not the adopted station
   bool foreign_id_warned_{false};
+  vevor::StationVotes votes_{};
+  uint16_t other_station_id_{0};
+  CallbackManager<void()> parameter_callback_{};
+  // The ONLY way to change the ID after setup(): learning, number entity and button all end here.
+  void change_station_(uint16_t id);
   // Last capture received: stored ONLY if it was a fragment (see dump()), so we only stitch a
   // fragment to a fragment.
   std::vector<int32_t> prev_fragment_;

@@ -32,6 +32,10 @@ void Vevor7in1::loop() {
   }
   this->last_report_ms_ = now;
 
+  if (this->state_dirty_) {
+    this->save_state_(false);
+  }
+
   if (!this->receiver_dumped_ || (this->heartbeats_ % 12u) == 0u) {
     // Once at boot, then every minute: the first dump runs BEFORE the API is reachable, so once is
     // not enough to read it from outside.
@@ -44,9 +48,11 @@ void Vevor7in1::loop() {
     const char *src = !this->has_rain_ref_   ? "none yet"
                       : this->has_last_frame_ ? "last frame"
                                                : "NVS restored at boot";
-    ESP_LOGI(TAG, "state in force: rain reference %.3f mm (%s), station ID %u (%s), NVS state loaded at boot: %s",
+    ESP_LOGI(TAG, "state in force: rain reference %.3f mm (%s), station ID %u (%s), NVS state loaded at boot: %s, "
+                  "other station heard: %u (%u frames ignored)",
              this->rain_ref_mm_, src, (unsigned) this->station_id_,
-             this->station_id_ == 0 ? "learn" : "pinned", this->state_restored_ ? "yes" : "no");
+             this->station_id_ == 0 ? "learn" : "pinned", this->state_restored_ ? "yes" : "no",
+             (unsigned) this->other_station_id_, (unsigned) this->foreign_id_);
   }
   this->heartbeats_++;
 
@@ -69,8 +75,9 @@ void Vevor7in1::loop() {
 
 // -------------------------------------------------------------------------------------------
 // State that must survive a reboot (rain reference, station ID) — see SavedState in the header.
-// One NVS entry, written on clean shutdown and at most once per STATE_SAVE_INTERVAL_MS otherwise:
-// measured 58 reboots in 10 days on this board (~2 100 writes a year), and a flash page holds
+// One NVS entry. Rain: at most once per STATE_SAVE_INTERVAL_MS, from loop(), and on clean shutdown.
+// Station ID: at once (`force`), flushed to flash — ESPHome otherwise keeps a save() in RAM until its
+// next periodic sync, and a power cut in between would bring the old ID back. Wear: measured 58 reboots in 10 days on this board (~2 100 writes a year), and a flash page holds
 // ~126 entries against 100 000 rated erase cycles — nothing to worry about, unlike a per-frame
 // save (4 320 writes a day).
 // -------------------------------------------------------------------------------------------
@@ -80,11 +87,14 @@ void Vevor7in1::save_state_(bool force) {
       (uint32_t) (now - this->last_state_save_ms_) < STATE_SAVE_INTERVAL_MS) {
     return;
   }
-  this->saved_.rain_ticks = static_cast<uint16_t>(lroundf(this->rain_ref_mm_ / 0.233f));
+  const bool has_ref = this->has_rain_ref_ && this->reference_station_ == this->station_id_;
+  this->saved_.rain_ticks =
+      has_ref ? static_cast<uint16_t>(lroundf(this->rain_ref_mm_ / 0.233f)) : NO_RAIN_REF;
   this->saved_.station_id = this->station_id_;
-  const bool ok = this->pref_state_.save(&this->saved_);
+  const bool ok = this->pref_state_.save(&this->saved_) && (!force || global_preferences->sync());
   this->last_state_save_ms_ = now;
   if (ok) {
+    this->state_dirty_ = false;   // a failed write stays due: loop() tries again
     this->nvs_saves_++;
   }
   ESP_LOGD(TAG, "state saved: rain %.3f mm (%u ticks), station ID %u (%s, write #%u)",
@@ -96,8 +106,8 @@ void Vevor7in1::on_safe_shutdown() {
   // Called by App.safe_reboot() BEFORE the chip resets: covers every software reboot (watchdog
   // restarts, "Restart board", OTA). A hardware reset (power cut, panic) bypasses it; the
   // throttled save is the safety net for that case.
-  if (!this->has_rain_ref_ && this->station_id_ == 0) {
-    return;  // nothing learned yet
+  if (!this->state_dirty_) {
+    return;  // already saved, or nothing learned yet
   }
   this->save_state_(true);
   ESP_LOGI(TAG, "state saved before shutdown: rain %.3f mm, station ID %u", this->rain_ref_mm_,
@@ -222,19 +232,35 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
 
   // Station identity, THE filter — BEFORE the continuity gates and before last_frame_ / rain_ref_mm_:
   // a neighbour's frame must neither be compared with our station's nor become its reference
-  // (simulated with the filter last: 1 of our frames in 30 published). 0 = learn, see below; any
-  // other value PINS a station. A dropped frame is warned about ONCE per pin: a wrong ID must never
-  // look like a radio fault. It still counts in decoded_, which the watchdog watches, because it
-  // proves the RECEPTION works.
+  // (simulated with the filter last: 1 of our frames in 30 published). 0 = learn: nothing is
+  // published until an ID is confirmed, then that frame goes on. Any other value PINS a station, and
+  // another confirmed one is warned about ONCE per pin: a wrong ID must never look like a radio
+  // fault. A dropped frame still counts in decoded_, which the watchdog watches, because it proves
+  // the RECEPTION works.
   const uint16_t frame_id = (uint16_t) (((uint16_t) raw[2] << 8) | raw[3]);
-  if (this->station_id_ != 0 && frame_id != this->station_id_) {
+  if (this->station_id_ == 0) {
+    if (!this->votes_.hear(frame_id, raw[18], repaired)) {
+      this->decoded_++;
+      ESP_LOGI(TAG, "station: ID %u heard while learning — waiting for more frames to confirm it",
+               (unsigned) frame_id);
+      return false;
+    }
+    if (frame_id != 0) {   // 0 cannot be pinned: such a station just stays in learning mode
+      this->change_station_(frame_id);
+      ESP_LOGI(TAG, "station: ID learned %u (0x%04x) — it changes with the batteries",
+               (unsigned) frame_id, (unsigned) frame_id);
+    }
+  } else if (frame_id != this->station_id_) {
     this->decoded_++;
     this->foreign_id_++;
-    if (!this->foreign_id_warned_) {
-      this->foreign_id_warned_ = true;
-      ESP_LOGW(TAG, "station: frame from ANOTHER station (ID %u expected, %u received) — ignored; "
-                    "set the \"Station ID (0 = learn)\" number to 0 to learn it again",
-               (unsigned) this->station_id_, (unsigned) frame_id);
+    if (this->votes_.hear(frame_id, raw[18], repaired)) {
+      this->other_station_id_ = frame_id;
+      if (!this->foreign_id_warned_) {
+        this->foreign_id_warned_ = true;
+        ESP_LOGW(TAG, "station: ANOTHER station is on the air (ID %u expected, %u received) — ignored; "
+                      "if the batteries were just changed, press \"Relearn station ID\" or type the new ID",
+                 (unsigned) this->station_id_, (unsigned) frame_id);
+      }
     }
     return false;
   }
@@ -358,10 +384,10 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   memcpy(this->last_frame_, raw, vevor::FRAME_BYTES);
   this->last_frame_ms_ = millis();
   this->has_last_frame_ = true;
+  this->reference_station_ = frame_id;
 
   // Rain reference for the NEXT frame: same acceptance point as last_frame_ (a frame refused
-  // further down never moves it). In RAM every time, in NVS at most once per
-  // STATE_SAVE_INTERVAL_MS — and exactly on shutdown (on_safe_shutdown).
+  // further down never moves it). In RAM every time; loop() and on_safe_shutdown() write it to NVS.
   {
     vevor::Frame f;
     const char *reason = "";
@@ -370,21 +396,12 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
       if (!this->has_rain_ref_ || f.rain_mm != this->rain_ref_mm_) {
         this->rain_ref_mm_ = f.rain_mm;
         this->has_rain_ref_ = true;
-        this->save_state_(false);
+        this->state_dirty_ = true;
       }
     }
   }
 
   this->decoded_++;
-  // Learning (station_id 0): the first accepted frame is adopted. Once an ID is known, the filter at
-  // the top of this function has already dropped every other station.
-  if (this->station_id_ == 0) {
-    this->station_id_ = frame_id;
-    this->save_state_(true);   // rare (first boot, new batteries): persist the learned pin at once
-    ESP_LOGI(TAG, "station: ID learned %u (0x%04x) — it changes with the batteries",
-             (unsigned) frame_id, (unsigned) frame_id);
-  }
-
   this->frames_++;
   this->update_rate_window_(raw[18]);   // byte 18 = the station's emission counter (protocol.h:129)
   // The period is in TENTHS of a microsecond (measured on the burst): we log the value actually
@@ -442,11 +459,7 @@ void Vevor7in1::set_parameter(uint8_t p, float value) {
     // apply to an identity. A pinned ID is a filter, not a delay.
     const float arrondi = value < 0.0f ? 0.0f : value + 0.5f;
     const uint32_t id = arrondi > 65535.0f ? 65535u : static_cast<uint32_t>(arrondi);
-    if (this->station_id_ != static_cast<uint16_t>(id)) {
-      this->station_id_ = static_cast<uint16_t>(id);
-      this->save_state_(false);   // the new pin survives the next reboot
-    }
-    this->foreign_id_warned_ = false;  // a new pin deserves its own warning
+    this->change_station_(static_cast<uint16_t>(id));
     ESP_LOGI(TAG, "station: ID %s", id == 0 ? "back to learning" : "forced");
     return;
   }
@@ -459,12 +472,39 @@ void Vevor7in1::set_parameter(uint8_t p, float value) {
     this->rearm_after_slots_ = v;
   }
   ESP_LOGI(TAG, "watchdog: parameter %u = %u", (unsigned) p, (unsigned) v);
+  this->parameter_callback_.call();
+}
+
+void Vevor7in1::change_station_(uint16_t id) {
+  if (id != 0 && id != this->reference_station_) {
+    // Another station: its rain total, temperature and counter have nothing to do with the previous
+    // ones. Kept while learning (id 0), since the same station may well be learned again.
+    this->has_last_frame_ = false;
+    this->has_rain_ref_ = false;
+    this->rain_same_refusals_ = 0;
+    this->temp_same_refusals_ = 0;
+    this->window_count_ = 0;
+  }
+  this->foreign_id_warned_ = false;  // a new pin deserves its own warning
+  if (id == 0) {
+    this->votes_ = vevor::StationVotes{};
+  } else {
+    this->votes_.forget(id);
+  }
+  if (id == 0 || id == this->other_station_id_) {
+    this->other_station_id_ = 0;
+  }
+  if (id != this->station_id_) {
+    this->station_id_ = id;
+    this->state_dirty_ = true;
+    this->save_state_(true);   // rare (first boot, new batteries, typed by hand): persist at once
+  }
+  this->parameter_callback_.call();
 }
 
 void Vevor7in1::relearn_station_id() {
-  this->station_id_ = 0;
-  this->foreign_id_warned_ = false;
-  ESP_LOGI(TAG, "station: ID forgotten, the next valid frame will decide");
+  this->change_station_(0);
+  ESP_LOGI(TAG, "station: ID forgotten, the next confirmed station will be adopted");
 }
 
 void Vevor7in1::watch_radio_() {

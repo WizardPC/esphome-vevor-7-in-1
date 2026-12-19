@@ -20,12 +20,19 @@ namespace vevor_7in1 {
 class VevorParameter : public number::Number, public Component, public Parented<Vevor7in1> {
  public:
   void set_parameter(uint8_t p) { this->parameter_ = p; }
-  void setup() override { this->publish_state(this->parent_->get_parameter(this->parameter_)); }
+  void setup() override {
+    this->parent_->add_on_parameter_callback([this]() { this->publish_(); });
+    this->publish_();
+  }
 
  protected:
-  void control(float value) override {
-    this->parent_->set_parameter(this->parameter_, value);
-    this->publish_state(value);
+  // set_parameter() calls back: the state published is the value really in force.
+  void control(float value) override { this->parent_->set_parameter(this->parameter_, value); }
+  void publish_() {
+    const float value = this->parent_->get_parameter(this->parameter_);
+    if (!this->has_state() || this->state != value) {
+      this->publish_state(value);
+    }
   }
 
   uint8_t parameter_{0};
