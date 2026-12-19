@@ -215,10 +215,16 @@ component itself owns (`number/`, `button/`).
 * **Live radio settings write their initial value at boot.** The `RX filter bandwidth` entity
   overrides the compiled `bw_khz` when its `initial_value` is stale — caught before a flash on
   05/10/2026 (a board stuck at 100 kHz while the YAML said 162). The two must stay in step.
-* **Station ID pinning.** 0 learns the first station seen; any other value pins it and drops every
-  other ID, which is how a neighbour's station on the same protocol stays out. The filter runs BEFORE
-  the rain and temperature gates, so a neighbour never becomes their reference. The ID changes with
-  the batteries, hence the warning plus the re-learn path.
+* **Station ID pinning.** 0 learns the first station CONFIRMED; any other value pins it and drops
+  every other ID, which is how a neighbour's station on the same protocol stays out. The filter runs
+  BEFORE the rain and temperature gates, so a neighbour never becomes their reference. The ID
+  changes with the batteries, hence the `Other station ID` sensor plus the re-learn button.
+  Re-learning is manual on purpose: adopting another ID when ours goes quiet would hand the entities
+  to a neighbour the day our batteries die. Confirmed = three direct frames or six repaired ones
+  (`StationVotes`); nothing is published before that, so a neighbour heard once leaves no trace in
+  Home Assistant. It does not say WHICH station is ours: with two in range, the first confirmed
+  wins. Adopting a different ID also drops the rain, temperature and counter references, which
+  belong to the previous station.
 * **Watchdog defaults.** 3 silent slots (60 s) before a re-arm, 180 s of silence before a restart
   (`rearm_after_slots_`, `max_restart_delay_s_` in vevor_7in1.h). The FAST
   criterion (`pulse_threshold`: re-arm on a capture too short to hold a burst) is measured but NOT
@@ -232,11 +238,12 @@ component itself owns (`number/`, `button/`).
   checksum consistent) was accepted and became the reference for 30 min — every real frame then
   looked like a non-zero decrease and was refused until the MASKED backup restart. Now a small NVS
   entry `{rain_ticks, station_id}` is written in `on_safe_shutdown()` (called by
-  `App.safe_reboot()`: every software reboot passes there — watchdog, Restart board, OTA), throttled
-  to one write per 5 min otherwise, and loaded in `setup()`. Escape hatch: three identical refusals
-  adopt the value (same shape as the temperature gate), so a stale NVS reference cannot mute the
-  rain either. Cost: one write per reboot (58 measured in 10 days) or at most 288/day while
-  raining — ~126 entries per flash page, 100 000 rated erase cycles.
+  `App.safe_reboot()`: every software reboot passes there — watchdog, Restart board, OTA), from
+  `loop()` at most once per 5 min when the rain moved (so the end of a shower is written too), and
+  immediately, flash sync included, when the station ID changes. It is loaded in `setup()`. Escape
+  hatch: three identical refusals adopt the value (same shape as the temperature gate), so a stale
+  NVS reference cannot mute the rain either. Cost: one write per reboot (58 measured in 10 days) or
+  at most 288/day while raining — ~126 entries per flash page, 100 000 rated erase cycles.
 * **ESPHome >= 2026.11: the dumper table is sized at code generation.** `register_dumper()` is no
   longer a template accepting any type; `remote_base.add_dumper(receiver, dumper)` in `__init__.py`
   reserves the slot and `set_dumpers()` installs the table, so `setup()` only keeps

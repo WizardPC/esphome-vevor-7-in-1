@@ -277,6 +277,57 @@ inline bool restart_braked(uint32_t reboots, uint32_t deaf_slots) {
   return reboots >= 10 && (deaf_slots % 45u) != 0u;
 }
 
+// ---------------------------------------------------------------------------------------
+// STATION VOTES (pure, so it is testable off-board)
+// ---------------------------------------------------------------------------------------
+// One valid frame is not enough to name a station: it can be a neighbour heard once, or a repaired
+// frame. An ID is confirmed by three direct frames, or six repaired ones (a link that only yields
+// repaired frames must still be able to learn). One slot per ID rather than "N in a row": two
+// stations heard alternately would never give N in a row.
+struct StationVotes {
+  static constexpr uint8_t DIRECT = 2;
+  static constexpr uint8_t REPAIRED = 1;
+  static constexpr uint8_t NEEDED = 6;
+  struct Slot {
+    uint16_t id;
+    uint8_t score;       // 0 = free slot
+    uint8_t tx_counter;  // of the last frame counted: the RMT can deliver one burst twice
+  };
+  Slot slots[4]{};
+
+  // Counts one valid frame; true once this ID is confirmed.
+  bool hear(uint16_t id, uint8_t tx_counter, bool repaired) {
+    Slot *slot = nullptr;
+    Slot *weakest = &this->slots[0];
+    for (Slot &s : this->slots) {
+      if (s.score > 0 && s.id == id) {
+        slot = &s;
+      }
+      if (s.score < weakest->score) {
+        weakest = &s;
+      }
+    }
+    if (slot == nullptr) {
+      slot = weakest;
+      *slot = Slot{id, 0, 0};
+    } else if (slot->tx_counter == tx_counter) {
+      return slot->score >= NEEDED;
+    }
+    slot->tx_counter = tx_counter;
+    const uint8_t score = (uint8_t) (slot->score + (repaired ? REPAIRED : DIRECT));
+    slot->score = score < NEEDED ? score : NEEDED;
+    return slot->score >= NEEDED;
+  }
+
+  void forget(uint16_t id) {
+    for (Slot &s : this->slots) {
+      if (s.id == id) {
+        s = Slot{};
+      }
+    }
+  }
+};
+
 // Bit periods tried at each capture, in order. The values bracket what is known: 90 µs (published,
 // and the witness build's period), 88.3 µs (user measurement → 11 325 baud), 87 µs (rtl_433). The
 // period is not assumed: the winner is found at the decoded frame and logged.

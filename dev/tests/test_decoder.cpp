@@ -883,6 +883,45 @@ static void test_watch_policy() {
   expect(!vevor::restart_braked(10, 45), "braked: one slot in 45 still restarts");
 }
 
+static void test_station_votes() {
+  printf("Station votes: how an ID is confirmed\n");
+  vevor::StationVotes v;
+  expect(!v.hear(100, 1, false), "first direct frame: not enough");
+  expect(!v.hear(100, 1, false) && !v.hear(100, 1, false), "same burst delivered again: not counted");
+  expect(!v.hear(100, 40, false), "second direct frame: not enough");
+  expect(v.hear(100, 79, false), "third direct frame: confirmed");
+  expect(v.hear(100, 79, false), "confirmed stays confirmed, duplicate included");
+  v.forget(100);
+  expect(!v.hear(100, 118, false), "forgotten: starts again from zero");
+
+  v = vevor::StationVotes{};
+  int needed = 0;
+  while (needed < 20 && !v.hear(200, (uint8_t) (needed * 39), true)) {
+    needed++;
+  }
+  expect(needed + 1 == 6, "repaired frames only: six are needed");
+
+  v = vevor::StationVotes{};
+  bool early = false;
+  for (uint8_t i = 0; i < 2; i++) {
+    early |= v.hear(300, i, false);
+    early |= v.hear(400, i, false);
+  }
+  expect(!early && v.hear(300, 9, false), "two stations alternating: still confirmed at three frames");
+
+  v = vevor::StationVotes{};
+  v.hear(500, 1, false);
+  v.hear(500, 2, false);
+  for (uint16_t id = 1; id <= 20; id++) {
+    expect(!v.hear(id, 7, false), "a stray ID is never confirmed");
+  }
+  expect(v.hear(500, 3, false), "twenty stray IDs do not evict the station being learned");
+
+  v = vevor::StationVotes{};
+  expect(!v.hear(0, 0, false) && !v.hear(0, 39, false) && v.hear(0, 78, false),
+         "ID 0 and counter 0 count like any other");
+}
+
 int main() {
   printf("=== Vevor 7-in-1 decoder tests (no hardware) ===\n\n");
   test_vectors();
@@ -902,6 +941,7 @@ int main() {
   test_rain_plausible();
   test_reparation_vent_nul();
   test_watch_policy();
+  test_station_votes();
 
   printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
   if (g_failures == 0) {

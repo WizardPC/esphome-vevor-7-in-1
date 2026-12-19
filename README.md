@@ -92,11 +92,14 @@ commented in [`esphome/vevor-7in1.yaml`](esphome/vevor-7in1.yaml) and in
   transmit power couples into the CC1101 sitting next to it and the receiver goes deaf; 8.5 dB is
   what keeps the two apart. Raise it only if your access point refuses that level. Symptom: the
   board never appears on the network after flashing.
-* **`station_id:`** — the YAML ships `station_id: 0`, which means *adopt the first station heard*.
-  Set your own ID to pin one station: every other ID is then ignored, which keeps a neighbour's
-  station on the same protocol out of your Home Assistant. The ID changes when the station's
-  batteries are changed; the component logs a warning when another ID appears, and 0 (or the
-  `Station ID (0 = learn)` entity in Home Assistant) re-learns.
+* **`station_id:`** — the YAML ships `station_id: 0`, which means *adopt the first station
+  confirmed*: three direct frames with the same ID, about a minute, during which nothing is
+  published. The ID is then saved and survives reboots. If a neighbour has the same model, check it
+  against yours. Set your own ID to pin one station: every other ID is then ignored, which keeps a
+  neighbour's station on the same protocol out of your Home Assistant. The ID changes when the
+  station's batteries are changed, and every frame is then ignored until you act: `Other station ID`
+  shows the new one, and the `Relearn station ID` button (or typing the ID in `Station ID (0 =
+  learn)`) adopts it. A non-zero `station_id:` in the YAML wins again at every reboot.
 
 ---
 
@@ -137,6 +140,7 @@ Values outside the accepted ranges are **not** published: the frame is rejected 
 |---|---|---|---|
 | `Station battery low` | binary_sensor, `battery` | – | low-battery flag of the outdoor sensor |
 | `Station ID` | sensor (diagnostic) | – | station ID in decimal (the ID `33995` reads `0x84cb`). **It changes when the sensor's batteries are changed** |
+| `Other station ID` | sensor (diagnostic) | – | last other station confirmed on the air but ignored, 0 = none: a neighbour's, or yours under its new ID after a battery change |
 | `TX counter` | sensor (diagnostic) | – | frame counter, +39 every 20 s (used to detect missed or replayed bursts) |
 | `Valid frames` | sensor (diagnostic) | – | frames decoded and published since boot |
 | `Rejected frames` | sensor (diagnostic) | – | candidates whose sync word was seen but which failed validation (checksum / counter / plausibility) — the real noise counter |
@@ -159,7 +163,8 @@ refusals, which is what to look for if the rain value ever stops moving when you
 | `FSK deviation` | number (config) | **1.5 … 381 kHz**, step 0.5 | live FSK deviation |
 | `Watchdog silent slots before re-arm` | number (config) | – | silent 20 s slots before the component re-arms the radio (`cc1101.reset`); compiled default 3 (60 s) |
 | `Watchdog max silence before restart` | number (config) | – | silence after which the board restarts itself; compiled default 180 s |
-| `Station ID (0 = learn)` | number (config) | – | 0 adopts the first station heard, any other value pins that station |
+| `Station ID (0 = learn)` | number (config) | – | shows the ID in force, learned or typed. 0 adopts the first station confirmed, any other value pins that station; saved at once |
+| `Relearn station ID` | button (config) | – | forgets the station ID and learns again: press it after changing the batteries |
 | `Dump pulses` | button (config) | – | logs the raw pulse durations of the next captures (the only way to analyse the real waveform from outside) |
 | `Re-apply radio config` | button (config) | – | re-runs the radio re-arm sequence (`cc1101.reset`) |
 | `Restart board` | button (config) | – | reboot — the remedy for the mute-chip condition |

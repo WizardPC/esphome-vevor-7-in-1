@@ -26,7 +26,7 @@ DEPENDENCIES = ["remote_receiver", "cc1101"]
 CONF_RECEIVER_ID = "receiver_id"
 CONF_RADIO_ID = "radio_id"
 CONF_ON_FRAME = "on_frame"
-# Station identity pin. 0 (default) = learn the first station seen; any other value pins that
+# Station identity pin. 0 (default) = learn the first station confirmed by several frames; any other value pins that
 # station and drops every other ID (a neighbour's station on the same protocol). Decimal, like the
 # "Station ID" sensor publishes it: 33995 = 0x84cb.
 CONF_STATION_ID = "station_id"
@@ -77,7 +77,7 @@ async def to_code(config):
         radio = await cg.get_variable(config[CONF_RADIO_ID])
         cg.add(var.set_radio(radio))
 
-    # 0 = learn (the default): the component adopts the first station it decodes.
+    # 0 = learn (the default): adopt the first station confirmed, or the one saved in NVS.
     cg.add(var.set_station_id(config[CONF_STATION_ID]))
 
     if CONF_ON_FRAME in config:

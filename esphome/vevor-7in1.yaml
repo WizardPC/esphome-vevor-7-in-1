@@ -122,11 +122,12 @@ vevor_7in1:
   id: vevor_rx
   receiver_id: rf_receiver
   radio_id: radio          # the component's watchdog re-arms the radio itself (cc1101.reset)
-  # 0 = learn: the first station heard is adopted (the default; works for any installation).
+  # 0 = learn: the first station confirmed by several frames (about a minute) is adopted, then kept
+  # across reboots (the default; works for any installation).
   # Any other value PINS that station and ignores every other ID, which is how a neighbour's
   # station on the same protocol stays out. The value is the decimal ID the "Station ID" sensor
   # publishes (33995 = 0x84cb). The ID changes when the station's batteries are changed: the
-  # component logs a warning on another ID, and 0 re-learns.
+  # new one shows in "Other station ID", and the "Relearn station ID" button adopts it.
   station_id: 0
   # Second station example: it would need its own sensor set and its own block, since ESPHome does
   # not create entities on the fly. While the ID above is pinned, a second station stays ignored.
@@ -170,6 +171,7 @@ interval:
           id(valid_sensor).publish_state(id(vevor_rx).get_frames());
           id(rejected_sensor).publish_state(id(vevor_rx).get_rejected());
           id(duplicates_sensor).publish_state(id(vevor_rx).get_duplicates());
+          id(other_station_id_sensor).publish_state(id(vevor_rx).get_other_station_id());
           id(reception_rate_sensor).publish_state(id(vevor_rx).get_reception_rate());
           id(window_decoded_sensor).publish_state(id(vevor_rx).get_window_decoded());
           id(window_emitted_sensor).publish_state(id(vevor_rx).get_window_emitted());
@@ -184,6 +186,12 @@ button:
     vevor_7in1_id: vevor_rx
     type: reapply_radio
     name: "Re-apply radio config"
+    entity_category: config
+  # Press it after changing the station's batteries: the station then has a new ID.
+  - platform: vevor_7in1
+    vevor_7in1_id: vevor_rx
+    type: relearn_station_id
+    name: "Relearn station ID"
     entity_category: config
   - platform: restart
     name: "Restart board"
@@ -330,6 +338,12 @@ sensor:
   - platform: template
     name: "Station ID"
     id: station_id_sensor
+    accuracy_decimals: 0
+    entity_category: diagnostic
+  # A station heard but ignored because it is not the adopted one (0 = none since boot).
+  - platform: template
+    name: "Other station ID"
+    id: other_station_id_sensor
     accuracy_decimals: 0
     entity_category: diagnostic
   - platform: template
