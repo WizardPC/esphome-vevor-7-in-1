@@ -121,6 +121,9 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   const auto &timings = src.get_raw_data();
   this->captures_++;
   this->last_pulse_count_ = timings.size();
+  if (timings.size() > this->slot_best_pulses_) {
+    this->slot_best_pulses_ = timings.size();
+  }
   // FAST symptom, counted on every capture: a capture too short to hold anything decodable. A
   // fragment (the RMT cuts a burst in two) is 70-96 pulses and perfectly normal; a deaf chip
   // delivers 2-7. The watchdog reads this counter and re-arms the radio at once.
@@ -214,6 +217,25 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   }
 
   if (!ok) {
+    return false;
+  }
+
+  // Station identity, THE filter — BEFORE the continuity gates and before last_frame_ / rain_ref_mm_:
+  // a neighbour's frame must neither be compared with our station's nor become its reference
+  // (simulated with the filter last: 1 of our frames in 30 published). 0 = learn, see below; any
+  // other value PINS a station. A dropped frame is warned about ONCE per pin: a wrong ID must never
+  // look like a radio fault. It still counts in decoded_, which the watchdog watches, because it
+  // proves the RECEPTION works.
+  const uint16_t frame_id = (uint16_t) (((uint16_t) raw[2] << 8) | raw[3]);
+  if (this->station_id_ != 0 && frame_id != this->station_id_) {
+    this->decoded_++;
+    this->foreign_id_++;
+    if (!this->foreign_id_warned_) {
+      this->foreign_id_warned_ = true;
+      ESP_LOGW(TAG, "station: frame from ANOTHER station (ID %u expected, %u received) — ignored; "
+                    "set the \"Station ID (0 = learn)\" number to 0 to learn it again",
+               (unsigned) this->station_id_, (unsigned) frame_id);
+    }
     return false;
   }
 
@@ -354,25 +376,13 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   }
 
   this->decoded_++;
-  // Station identity, THE filter. 0 = learn: the first valid frame is adopted and logged. Any other
-  // value PINS a station: every other ID is dropped, which is how a neighbour's station stays out.
-  // A dropped frame is warned about ONCE per pin: a wrong ID must never look like a radio fault
-  // (the watchdog watches decoded_, not frames_, precisely so this filter cannot trigger it).
-  const uint16_t frame_id = (uint16_t) (((uint16_t) raw[2] << 8) | raw[3]);
+  // Learning (station_id 0): the first accepted frame is adopted. Once an ID is known, the filter at
+  // the top of this function has already dropped every other station.
   if (this->station_id_ == 0) {
     this->station_id_ = frame_id;
     this->save_state_(true);   // rare (first boot, new batteries): persist the learned pin at once
     ESP_LOGI(TAG, "station: ID learned %u (0x%04x) — it changes with the batteries",
              (unsigned) frame_id, (unsigned) frame_id);
-  } else if (frame_id != this->station_id_) {
-    this->foreign_id_++;
-    if (!this->foreign_id_warned_) {
-      this->foreign_id_warned_ = true;
-      ESP_LOGW(TAG, "station: frame from ANOTHER station (ID %u expected, %u received) — ignored; "
-                    "set the \"Station ID (0 = learn)\" number to 0 to learn it again",
-               (unsigned) this->station_id_, (unsigned) frame_id);
-    }
-    return false;
   }
 
   this->frames_++;
@@ -467,7 +477,12 @@ void Vevor7in1::watch_radio_() {
   //       per fragment can be broken by one, never helped);
   //   (2) after a re-arm, CHECK IT TOOK: only a capture carrying a full burst proves it, otherwise
   //       try again — bounded, since a dead chip loses nothing by it.
-  const bool healthy_capture = this->last_pulse_count_ >= this->pulse_threshold_;
+  //
+  // Judged on the BEST capture of the slot that just ended, then cleared: neither a stale capture
+  // (a chip gone totally silent) nor one short parasite (a busy band) may decide for the slot.
+  const size_t slot_pulses = this->slot_best_pulses_;
+  this->slot_best_pulses_ = 0;
+  const bool healthy_capture = slot_pulses >= this->pulse_threshold_;
 
   // 1. SLOT BOOKKEEPING, THEN THE RESTART — THE LAST RESORT — BEFORE ANYTHING ELSE.
   //    A re-arm is a cheap lottery, NOT a reboot: on 05/10/2026 a chip that came out of a flash deaf
@@ -478,39 +493,30 @@ void Vevor7in1::watch_radio_() {
   //    deliberately NOT the published frame — a frame dropped by the station filter still proves the
   //    RECEPTION works, and a wrong pin must never send the watchdog hunting a radio fault.
   const bool frame_decoded = (this->decoded_ != this->watchdog_frames_);
+  this->slots_.close_slot(frame_decoded, healthy_capture);
   if (frame_decoded) {
     this->watchdog_frames_ = this->decoded_;
-    this->silent_slots_ = 0;
-    this->masked_slots_ = 0;
     this->rearms_ = 0;
+    this->rearm_attempts_ = 0;   // a decoded frame is the best proof a re-arm took
+    this->slots_since_rearm_ = 0;
     if (this->watchdog_reboots_ != 0) {
       this->watchdog_reboots_ = 0;
       this->pref_reboots_.save(&this->watchdog_reboots_);
     }
-  } else {
-    this->silent_slots_++;
-    // Consecutive healthy-but-undecodable slots = the band masks the station. One quiet slot ends
-    // the streak, so a chip that really goes deaf still takes the deaf path below.
-    if (healthy_capture) {
-      this->masked_slots_++;
-    } else {
-      this->masked_slots_ = 0;
-    }
   }
-  const uint32_t silent_s = this->silent_slots_ * (WATCHDOG_SLOT_MS / 1000u);
+  const uint32_t silent_s = this->slots_.silent * (WATCHDOG_SLOT_MS / 1000u);
+  const uint32_t deaf_s = this->slots_.deaf * (WATCHDOG_SLOT_MS / 1000u);
   const bool radio_failed = (this->radio_ != nullptr) && this->radio_->is_failed();
 
-  const uint32_t masked_s = this->masked_slots_ * (WATCHDOG_SLOT_MS / 1000u);
-  if (vevor::restart_justified(frame_decoded, healthy_capture, silent_s, this->max_restart_delay_s_)) {
-    this->watchdog_reboots_++;
-    this->pref_reboots_.save(&this->watchdog_reboots_);
-    // Brake: past ten restarts, only one slot in 45 (15 min) is used, so a genuinely mute board
-    // cannot loop forever.
-    if (this->watchdog_reboots_ > 10 && (this->silent_slots_ % 45u) != 0u) {
+  if (vevor::restart_justified(frame_decoded, healthy_capture, deaf_s, this->max_restart_delay_s_)) {
+    // The brake comes BEFORE the count: only a restart that happens is counted and written to NVS.
+    if (vevor::restart_braked(this->watchdog_reboots_, this->slots_.deaf)) {
       return;
     }
-    ESP_LOGW(TAG, "no frame for %u s (radio %s, captures %u) — restart #%u",
-             (unsigned) silent_s, radio_failed ? "FAILED" : "ok", (unsigned) this->captures_,
+    this->watchdog_reboots_++;
+    this->pref_reboots_.save(&this->watchdog_reboots_);
+    ESP_LOGW(TAG, "nothing heard for %u s, no frame for %u s (radio %s, captures %u) — restart #%u",
+             (unsigned) deaf_s, (unsigned) silent_s, radio_failed ? "FAILED" : "ok", (unsigned) this->captures_,
              (unsigned) this->watchdog_reboots_);
     App.safe_reboot();
     return;
@@ -520,11 +526,12 @@ void Vevor7in1::watch_radio_() {
   //       Rebooting here would cure nothing (measured 08/10), so the deaf restart above is skipped
   //       and this path simply waits. It is NOT a way of giving up: a receiver broken the other way
   //       round (05/10/2026: saturated captures from which it never recovered alone) still gets a
-  //       restart, very sparse, so no chip is left for good without one.
-  if (masked_s >= MASKED_BACKUP_RESTART_S) {
+  //       restart, very sparse, so no chip is left for good without one. Counted on the time without
+  //       a FRAME: a chip alternating deaf and masked slots completes neither streak.
+  if (silent_s >= MASKED_BACKUP_RESTART_S) {
     this->masked_restarts_++;
-    ESP_LOGW(TAG, "hears but undecodable for %u s (%u slots, longest %u pulses, captures %u) — backup restart #%u",
-             (unsigned) masked_s, (unsigned) this->masked_slots_, (unsigned) this->longest_capture_,
+    ESP_LOGW(TAG, "no frame for %u s (last %u slots heard but undecodable, longest %u pulses, captures %u) — backup restart #%u",
+             (unsigned) silent_s, (unsigned) this->slots_.masked, (unsigned) this->longest_capture_,
              (unsigned) this->captures_, (unsigned) this->masked_restarts_);
     App.safe_reboot();
     return;
@@ -535,13 +542,13 @@ void Vevor7in1::watch_radio_() {
     return;
   }
   ESP_LOGD(TAG, "watchdog: no frame for %u s (radio %s, captures %u, masked %u)", (unsigned) silent_s,
-           radio_failed ? "FAILED" : "ok", (unsigned) this->captures_, (unsigned) this->masked_slots_);
+           radio_failed ? "FAILED" : "ok", (unsigned) this->captures_, (unsigned) this->slots_.masked);
 
   // 3. The fast criterion and its verification (see the policy above).
   if (this->rearm_attempts_ > 0) {
     if (healthy_capture) {
       ESP_LOGI(TAG, "re-arm VERIFIED after %u attempt(s): healthy capture (%u pulses)",
-               (unsigned) this->rearm_attempts_, (unsigned) this->last_pulse_count_);
+               (unsigned) this->rearm_attempts_, (unsigned) slot_pulses);
       this->rearm_attempts_ = 0;
       this->slots_since_rearm_ = 0;
     } else if (++this->slots_since_rearm_ >= 2) {
@@ -562,7 +569,7 @@ void Vevor7in1::watch_radio_() {
     return;   // one outstanding attempt at a time: no doubling with the slow criterion
   }
 
-  if (this->silent_captures_ >= 2) {
+  if (!healthy_capture && this->silent_captures_ >= 2) {
     this->silent_captures_ = 0;
     this->rearm_attempts_ = 1;
     this->slots_since_rearm_ = 0;
@@ -579,20 +586,21 @@ void Vevor7in1::watch_radio_() {
   // 4. The slow criterion (a whole silent slot, gated on the chip delivering nothing).
 
   const uint32_t step = this->rearm_after_slots_ > 0 ? this->rearm_after_slots_ : 1u;
-  if (this->silent_slots_ >= step && (this->silent_slots_ % step) == 0u) {
-    // GATED (05/10/2026): no decoded frame for a whole slot while the chip still delivers 70-182
-    // pulses is the DECODER's problem (duty asymmetry against the period estimate), not the radio's.
-    // Re-arming there re-initialises a working chip and can cost two minutes of reception, measured.
-    // When the chip is deaf, the fast criterion above has already taken the case.
-    if (healthy_capture) {
-      ESP_LOGD(TAG, "no frame for %u s but the chip is delivering (%u pulses): no "
-                    "re-arm (a decoding problem, not a radio one)",
-               (unsigned) silent_s, (unsigned) this->last_pulse_count_);
-      return;
-    }
+  // GATED (05/10/2026): no decoded frame for a whole slot while the chip still delivers 70-182 pulses
+  // is the DECODER's problem (duty asymmetry against the period estimate), not the radio's. Re-arming
+  // there re-initialises a working chip and can cost two minutes of reception, measured. Hence the
+  // DEAF streak, not the silent one. The fast criterion above takes the chip that still delivers
+  // scraps; this one takes the chip that delivers nothing at all.
+  if (healthy_capture) {
+    ESP_LOGD(TAG, "no frame for %u s but the chip is delivering (%u pulses): no "
+                  "re-arm (a decoding problem, not a radio one)",
+             (unsigned) silent_s, (unsigned) slot_pulses);
+    return;
+  }
+  if (this->slots_.deaf >= step && (this->slots_.deaf % step) == 0u) {
     this->rearms_++;
-    ESP_LOGW(TAG, "no frame for %u s — radio re-arm %u (one every %u slots)",
-             (unsigned) silent_s, (unsigned) this->rearms_, (unsigned) step);
+    ESP_LOGW(TAG, "nothing heard for %u s — radio re-arm %u (one every %u slots)",
+             (unsigned) deaf_s, (unsigned) this->rearms_, (unsigned) step);
     if (this->radio_ != nullptr) {
       this->radio_->reset();
     }

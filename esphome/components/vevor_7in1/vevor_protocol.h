@@ -251,6 +251,32 @@ inline bool restart_justified(bool frame_decoded, bool healthy_capture, uint32_t
   return !frame_decoded && !healthy_capture && silent_s >= max_restart_delay_s;
 }
 
+// The watchdog's slot counters, all in consecutive slots. `healthy` must describe the captures of
+// THAT slot only: judged on the last capture ever received, a chip that stops delivering right after
+// a good burst looks healthy for ever. A slot without any capture is therefore a deaf slot.
+struct WatchSlots {
+  uint32_t silent{0};  // no decoded frame, whatever was heard: drives the sparse backup restart
+  uint32_t deaf{0};    // nothing usable heard: drives the re-arm and the restart
+  uint32_t masked{0};  // heard, but undecodable
+
+  void close_slot(bool frame_decoded, bool healthy) {
+    if (frame_decoded) {
+      *this = WatchSlots{};
+      return;
+    }
+    this->silent++;
+    // Separate streaks: after a long busy band, ONE empty slot must not count as minutes of deafness.
+    this->deaf = healthy ? 0 : this->deaf + 1;
+    this->masked = healthy ? this->masked + 1 : 0;
+  }
+};
+
+// Past ten restarts in a row, only one slot in 45 (15 min) may restart, so a genuinely mute board
+// cannot loop for ever. `reboots` = restarts already done.
+inline bool restart_braked(uint32_t reboots, uint32_t deaf_slots) {
+  return reboots >= 10 && (deaf_slots % 45u) != 0u;
+}
+
 // Bit periods tried at each capture, in order. The values bracket what is known: 90 µs (published,
 // and the witness build's period), 88.3 µs (user measurement → 11 325 baud), 87 µs (rtl_433). The
 // period is not assumed: the winner is found at the decoded frame and logged.

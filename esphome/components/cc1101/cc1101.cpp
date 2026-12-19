@@ -262,6 +262,9 @@ void CC1101Component::configure() {
       const uint8_t read_back = this->state_.regs()[static_cast<uint8_t>(s.reg)];
       if (read_back != wanted) {
         ecarts++;
+        // read_() stored the bad value in state_, which is ALSO the requested configuration: without
+        // this line the next reset() would write it and declare it conforming.
+        this->state_.regs()[static_cast<uint8_t>(s.reg)] = wanted;
         ESP_LOGE(TAG, "WRITE NOT TAKEN %s: wrote 0x%02X, read back 0x%02X", s.name, wanted, read_back);
       } else {
         ESP_LOGI(TAG, "register %s: wrote 0x%02X, read back 0x%02X (conforms)", s.name, wanted, read_back);

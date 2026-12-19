@@ -53,6 +53,13 @@ ota:
             format: "OTA: parking the CC1101 in IDLE..."
             level: DEBUG
         - cc1101.set_idle:
+    # A failed or aborted update does not restart the board: without this the radio stays in IDLE.
+    on_error:
+      then:
+        - cc1101.begin_rx:
+    on_abort:
+      then:
+        - cc1101.begin_rx:
 
 wifi:
   ssid: !secret wifi_ssid

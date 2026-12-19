@@ -849,6 +849,38 @@ static void test_watch_policy() {
          "MASKED (healthy capture, no frame, 182 s): a restart cures nothing — measured 08/10");
   expect(!vevor::restart_justified(false, false, 179, limit), "deaf but short of the limit: wait");
   expect(vevor::restart_justified(false, false, 180, limit), "DEAF at the limit: restart");
+
+  // First slot (1-based) at which a restart is due, 0 = never. `slot(i)` says whether slot i heard
+  // a healthy capture; no frame is ever decoded.
+  const auto first_restart = [&](int count, bool (*slot)(int)) {
+    vevor::WatchSlots w;
+    w.close_slot(true, true);
+    for (int i = 1; i <= count; i++) {
+      w.close_slot(false, slot(i));
+      if (vevor::restart_justified(false, slot(i), w.deaf * 20, limit)) {
+        return i;
+      }
+    }
+    return 0;
+  };
+  expect(first_restart(90, [](int) { return false; }) == 9, "nothing heard at all: restart at 180 s");
+  expect(first_restart(90, [](int) { return true; }) == 0, "busy band: no deaf restart in 30 min");
+  expect(first_restart(90, [](int i) { return i != 31; }) == 0,
+         "10 min of busy band then ONE empty slot: not a deaf chip");
+  expect(first_restart(90, [](int i) { return i <= 30; }) == 39,
+         "busy band, then really deaf: restart 180 s after the last healthy slot");
+
+  vevor::WatchSlots w;
+  for (int i = 0; i < 90; i++) {
+    w.close_slot(false, i % 2 == 0);
+  }
+  expect(w.silent == 90, "alternating deaf/masked still counts as 30 min without a frame");
+  w.close_slot(true, true);
+  expect(w.silent == 0 && w.deaf == 0 && w.masked == 0, "a decoded frame clears every streak");
+
+  expect(!vevor::restart_braked(9, 9), "tenth restart: not braked");
+  expect(vevor::restart_braked(10, 9), "eleventh restart: braked");
+  expect(!vevor::restart_braked(10, 45), "braked: one slot in 45 still restarts");
 }
 
 int main() {

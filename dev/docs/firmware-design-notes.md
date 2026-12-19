@@ -87,6 +87,8 @@ hardware and one firmware, address the same window:
 * **`on_shutdown` (priority 600) and `ota: on_begin` send `cc1101.set_idle`**, so the chip is parked
   in a known state before any restart. Both blocks come from the reference build, where they "ensure a
   correct start after an OTA"; they had been disabled here for a test and were restored on 03/10.
+  `ota: on_error` and `on_abort` send `cc1101.begin_rx`: a failed update does not restart the board,
+  and the radio would otherwise stay in IDLE.
 
 ## 7. The asynchronous reception path
 
@@ -117,15 +119,20 @@ unconditionally.
 exposed as Home Assistant `number` entities declared by the component itself. The YAML declares those
 entities and nothing else — see §10.
 
-* the criterion is **published frames**, never captures: in the deaf state a few parasitic captures
-  still arrive (3 to 5 per window) and would keep a capture-based counter alive. Measured on a 9-minute
+* each 20 s slot is judged on the **longest capture received during that slot**: at or above
+  `pulse_threshold` it is *masked* (hears, cannot decode), below it — **or with no capture at all** —
+  it is *deaf*. Only consecutive deaf slots lead to a re-arm or to the 180 s restart; 30 min without a
+  frame, whatever the mix, trigger the backup restart. Judging on the last capture ever received made
+  a totally silent chip look healthy, hence 30 min of outage instead of 3 (simulated, 19/12/2026);
+* the criterion is **decoded frames** (before the station filter), never captures: in the deaf state
+  a few parasitic captures still arrive (3 to 5 per window) and would keep a capture-based counter alive. Measured on a 9-minute
   window: 7 "radio EN ECHEC" lines and **zero reboots** with a capture-based criterion;
 * **re-arms are spaced**, never one per 20 s slot. Measured on 05/10/2026: the old single-slot trigger
   reset the chip every ~20 s, because the station's period and the slot period are identical — one
   jittered emission was enough. And each re-arm is a lottery on a marginal SPI link: **2 register writes
   failed in a 4-minute run** (measured), and a lost write leaves the chip misconfigured (`registre 0x1D
   NON PRIS`, wanted 0xB1) — the watchdog then *maintains* the fault instead of curing it;
-* defaults: a re-arm after **3 silent slots (60 s)**, then one every 3 slots, and a **reboot at 180 s**
+* defaults: a re-arm after **3 deaf slots (60 s)**, then one every 3 slots, and a **reboot at 180 s**
   (the only remedy measured so far). Both are runtime-tunable entities:
   `Watchdog silent slots before re-arm` and `Watchdog max silence before restart`;
 * the reboot rate is bounded (past ten consecutive reboots, one slot in 45) and the counter is
@@ -198,18 +205,19 @@ component itself owns (`number/`, `button/`).
   beside an intruder burst is decoded by both decoders (ours through the 90 µs fallback, the measured
   period having drifted to 75.5 µs). "Several bursts in one capture" is therefore not a decoding gap:
   there is nothing to find inside them.
-* **The watchdog misreads that state, and that is what reboots the board.** `silent_s` counts time
-  without a DECODED frame, so a chip hearing plenty — captures well above `pulse_threshold`, no sync
-  — looks exactly like a deaf chip, and after 180 s it restarts. Measured 08/10: a 182 s window in
+* **The watchdog misread that state, and that is what rebooted the board (fixed, see §8).**
+  `silent_s` counted time without a DECODED frame, so a chip hearing plenty — captures well above
+  `pulse_threshold`, no sync — looked exactly like a deaf chip, and after 180 s it restarted. Measured 08/10: a 182 s window in
   which `RMT captures` kept stepping every 20 s while `Valid frames` stood still, then the restart.
-  Treating "healthy but undecodable" as a state of its own, distinct from silence, is the fix to
-  weigh — against the 05/10 measurement where saturated captures were ALSO a chip state that a
+  "Healthy but undecodable" is now a state of its own, distinct from silence; the sparse backup
+  restart covers the 05/10 measurement, where saturated captures were ALSO a chip state that a
   restart cured.
 * **Live radio settings write their initial value at boot.** The `RX filter bandwidth` entity
   overrides the compiled `bw_khz` when its `initial_value` is stale — caught before a flash on
   05/10/2026 (a board stuck at 100 kHz while the YAML said 162). The two must stay in step.
 * **Station ID pinning.** 0 learns the first station seen; any other value pins it and drops every
-  other ID, which is how a neighbour's station on the same protocol stays out. The ID changes with
+  other ID, which is how a neighbour's station on the same protocol stays out. The filter runs BEFORE
+  the rain and temperature gates, so a neighbour never becomes their reference. The ID changes with
   the batteries, hence the warning plus the re-learn path.
 * **Watchdog defaults.** 3 silent slots (60 s) before a re-arm, 180 s of silence before a restart
   (`rearm_after_slots_`, `max_restart_delay_s_` in vevor_7in1.h). The FAST

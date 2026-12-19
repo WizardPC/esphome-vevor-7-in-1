@@ -79,7 +79,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // watchdog, so the two cannot drift apart. It also clears the silence counter: a manual re-arm
   // gives the radio its full delay back.
   void reapply_radio() {
-    this->silent_slots_ = 0;
+    this->slots_ = vevor::WatchSlots{};
     this->rearms_ = 0;
     if (this->radio_ != nullptr) {
       ESP_LOGW(TAG, "radio re-arm requested from Home Assistant");
@@ -271,6 +271,9 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   uint32_t last_report_ms_{0};
   uint32_t reported_captures_{0};
   size_t last_pulse_count_{0};
+  // Longest capture of the CURRENT watchdog slot, cleared by watch_radio_() at every slot: no capture
+  // at all leaves it at 0, i.e. deaf.
+  size_t slot_best_pulses_{0};
   size_t longest_capture_{0};
   // Deduplication of double deliveries (see DUP_WINDOW_MS).
   uint8_t last_frame_[vevor::FRAME_BYTES]{};
@@ -318,10 +321,9 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // Compile-time on purpose — a safety net, not a tuning knob.
   static constexpr uint32_t MASKED_BACKUP_RESTART_S = 1800;
   uint32_t max_restart_delay_s_{180};
-  uint32_t silent_slots_{0};
-  // Consecutive slots whose capture was healthy yet produced no frame: the receiver hears, the band
-  // masks the station. Endured, not rebooted — see restart_justified() in vevor_protocol.h.
-  uint32_t masked_slots_{0};
+  // Silent / deaf / masked slot streaks. Masked (hears, but the band covers the station) is endured,
+  // not rebooted — see restart_justified() and WatchSlots in vevor_protocol.h.
+  vevor::WatchSlots slots_{};
   uint32_t masked_restarts_{0};
   uint32_t watchdog_frames_{0};
   uint32_t rearms_{0};
