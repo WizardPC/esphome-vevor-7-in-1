@@ -303,14 +303,14 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
     return false;
   }
 
-  // CONTINUITY GUARD, for REPAIRED frames only: published only if consistent with the last accepted
-  // frame (same station, measurements that do not jump from burst to burst). On 200 random payloads
-  // it fabricated none: a zero-cost precaution; direct frames are exempt.
-  if (repaired && has_previous && !vevor::continuity_ok(f, previous)) {
+  // CONTINUITY GUARD, for REPAIRED frames only: every measurement must agree with the last accepted
+  // frame, or with the previous repaired ones when there is no recent reference (see repair_gate).
+  if (repaired && !vevor::repair_gate(this->repair_streak_, f, previous, has_previous,
+                                      now - this->last_frame_ms_, now)) {
     this->repairs_rejetees_++;
-    ESP_LOGD(TAG,
-             "repaired frame REFUSED by the continuity guard (station or measurements "
-             "inconsistent with the previous frame)");
+    const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
+    ESP_LOGD(TAG, "repaired frame REFUSED by the continuity guard (no recent reference, or "
+                  "measurements inconsistent with it) — raw: %s", bytes.c_str());
     return false;
   }
 
@@ -363,7 +363,9 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
     this->repairs_++;
   }
   this->temp_streak_ = vevor::RefusalStreak{};
+  this->repair_streak_ = vevor::RepairStreak{};
   memcpy(this->last_frame_, raw, vevor::FRAME_BYTES);
+  this->last_frame_ms_ = now;
   this->has_last_frame_ = true;
   this->reference_station_ = frame_id;
 
@@ -449,6 +451,7 @@ void Vevor7in1::change_station_(uint16_t id) {
     this->has_rain_ref_ = false;
     this->rain_streak_ = vevor::RefusalStreak{};
     this->temp_streak_ = vevor::RefusalStreak{};
+    this->repair_streak_ = vevor::RepairStreak{};
     this->window_count_ = 0;
   }
   this->foreign_id_warned_ = false;  // a new pin deserves its own warning

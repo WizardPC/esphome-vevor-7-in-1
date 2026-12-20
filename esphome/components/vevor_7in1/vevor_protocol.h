@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -57,18 +58,23 @@ inline bool checksum_ok(const uint8_t *b) {
 
 inline bool counter_ok(const uint8_t *b) { return b[20] == (uint8_t)(b[18] + 1); }
 
-// Continuity guard for REPAIRED frames: same station ID as the last accepted frame, temperature
-// within 1 °C and humidity within 5 %. Measured on 200 random payloads: 0 published — a zero-cost
-// precaution, not a measured necessity (dev/docs/bit-jitter-analysis.md).
+// Continuity guard for REPAIRED frames: same station, and no measurement jumps further than it does
+// between two emissions. Limits about twice the largest step of a clean hour of 180 real frames (wind
+// 7.4 km/h, gust 8.0, UV 1, 2 880 lx); a corrupted hour steps by 36.6 km/h, 7 UV and 49 674 lx
+// (dev/evidence/). Strict on purpose: a wrong refusal costs one 20 s update, and direct frames are
+// exempt. The wind direction is left out (it really swings from burst to burst); rain has its gate.
+static constexpr float REPAIR_WIND_STEP_KMH = 15.0f;
+static constexpr float REPAIR_GUST_STEP_KMH = 20.0f;
+static constexpr int REPAIR_UV_STEP = 2;
 inline bool continuity_ok(const Frame &f, const Frame &previous) {
-  if (f.id != previous.id) {
-    return false;
-  }
-  const float dt = f.temp_c > previous.temp_c ? f.temp_c - previous.temp_c
-                                                : previous.temp_c - f.temp_c;
-  const int dh = f.humidity > previous.humidity ? f.humidity - previous.humidity
-                                                  : previous.humidity - f.humidity;
-  return dt <= 1.0f && dh <= 5;
+  const uint32_t lux_high = f.lux > previous.lux ? f.lux : previous.lux;
+  const uint32_t lux_low = f.lux > previous.lux ? previous.lux : f.lux;
+  return f.id == previous.id && std::fabs(f.temp_c - previous.temp_c) <= 1.0f &&
+         std::abs((int) f.humidity - (int) previous.humidity) <= 5 &&
+         std::fabs(f.wind_kmh - previous.wind_kmh) <= REPAIR_WIND_STEP_KMH &&
+         std::fabs(f.gust_kmh - previous.gust_kmh) <= REPAIR_GUST_STEP_KMH &&
+         std::abs(f.uv_index - previous.uv_index) <= REPAIR_UV_STEP &&
+         lux_high - lux_low <= 2000 + lux_high / 4;   // relative: a step is larger in full sun
 }
 
 // Plausibility-gate limit (km/h) plus a margin: the encoder writes 1500 ticks for 180 km/h, and
@@ -152,6 +158,43 @@ inline bool temp_gate(RefusalStreak &streak, float value, float previous, bool k
                       uint32_t now_ms, uint8_t tx) {
   return temp_plausible(value, previous, known) ||
          streak.refuse(value, now_ms, tx, std::fabs(value - streak.value) < TEMP_SAME_C);
+}
+
+// A repaired frame needs something to be compared with: the last accepted frame, or, when there is none
+// recent enough (boot, long outage), the repaired frames before it: the third in a row that agrees with
+// its predecessor is accepted. Without that way out, a link yielding only repaired frames would stay
+// mute for ever.
+struct RepairStreak {
+  static constexpr uint8_t NEEDED = 3;
+  static constexpr uint32_t MAX_AGE_MS = 600000;  // older than 10 min, a frame proves nothing
+  Frame last{};
+  uint32_t at_ms{0};
+  uint8_t count{0};
+
+  bool confirm(const Frame &f, uint32_t now_ms) {
+    const uint32_t age_ms = now_ms - this->at_ms;
+    if (this->count > 0 && age_ms <= MAX_AGE_MS && continuity_ok(f, this->last) &&
+        rain_plausible(f.rain_mm, this->last.rain_mm, true, age_ms)) {
+      // One emission counts once, however often the RMT delivers it.
+      if (f.tx_counter != this->last.tx_counter && this->count < NEEDED) {
+        this->count++;
+      }
+    } else {
+      this->count = 1;
+    }
+    this->last = f;
+    this->at_ms = now_ms;
+    return this->count >= NEEDED;
+  }
+};
+
+// True = the repaired frame may be published. `known` = `previous` was accepted `elapsed_ms` ago.
+inline bool repair_gate(RepairStreak &streak, const Frame &f, const Frame &previous, bool known,
+                        uint32_t elapsed_ms, uint32_t now_ms) {
+  if (known && elapsed_ms <= RepairStreak::MAX_AGE_MS) {
+    return continuity_ok(f, previous);
+  }
+  return streak.confirm(f, now_ms);
 }
 
 // Replaces the rain of a valid frame and keeps the frame valid (checksum redone).
@@ -610,9 +653,14 @@ inline bool find_frame_candidate(const uint8_t *bits, size_t bit_count, uint8_t 
 // at all). The repair still recovers the same share of real bursts.
 //
 // Bounded: a single insertion, then header + checksum + counter + plausibility must all pass.
-inline bool repair_by_insertion(const uint8_t *bits, size_t payload_bit, uint8_t *candidate) {
+inline bool repair_by_insertion(const uint8_t *bits, size_t bit_count, size_t payload_bit,
+                                uint8_t *candidate) {
   const size_t frame_bits = FRAME_BYTES * 8;
-  for (size_t q = 0; q <= frame_bits; q++) {
+  // A payload one bit short: the last insertion point is its end. Further, the loop would read a bit
+  // left over from the previous conversion.
+  const size_t available = bit_count - payload_bit;
+  const size_t last_q = available < frame_bits ? available : frame_bits;
+  for (size_t q = 0; q <= last_q; q++) {
     // The recovered bit continues the preceding pulse: same level as the bit that precedes the
     // insertion point (for q = 0, the last bit transmitted before the payload, i.e. the sync word).
     const size_t precedent = payload_bit + q;
@@ -640,12 +688,11 @@ inline bool repair_by_insertion(const uint8_t *bits, size_t payload_bit, uint8_t
   return false;
 }
 
-// Try ONE period (tenths of µs) and both polarities, with the two bounded repairs. `repaired_out`
-// flags a frame that came out of a repair: the caller can submit it to an extra check
-// (see vevor_7in1.cpp, guard on the TX counter).
+// Try ONE period (tenths of µs) and both polarities: direct decoding only, or (`repair`) the two
+// bounded repairs. `rejected_out` counts the candidates that even the repairs could not save.
 inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
-                            uint8_t *bits, size_t max_bits, uint8_t *raw_out,
-                            bool *inverted_used, size_t *rejected_out, bool *repaired_out) {
+                            bool repair, uint8_t *bits, size_t max_bits, uint8_t *raw_out,
+                            bool *inverted_used, size_t *rejected_out) {
   const size_t needed = SYNC_BYTES * 8 + FRAME_BYTES * 8;
   for (int polarity = 0; polarity < 2; polarity++) {
     const bool invert = (polarity == 1);
@@ -666,8 +713,7 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
       const char *reason = "";
       while (find_frame_candidate(bits, n, candidate, &from, &payload_bit, marge)) {
         bool ok = decode(candidate, frame, &reason);
-        bool repaired = false;
-        if (!ok) {
+        if (!ok && repair) {
           // ONE-BIT TOLERANCE ON THE HEADER BYTE (measured): byte 0 arrives with one wrong bit
           // (0xAB, 0xAE or 0xEA instead of 0xAA) while the next bytes are exact — a mis-timed edge,
           // not the frame. Safe only because checksum + counter + plausibility must then all pass.
@@ -682,20 +728,14 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
                 candidate[i] = corrige[i];
               }
               ok = true;
-              repaired = true;
             }
           }
         }
-        if (!ok) {
+        if (!ok && repair) {
           // Then the one-bit insertion repair (see repair_by_insertion). Measured cost: 168
           // positions × 21 bytes ≈ 28 000 operations, under 1 ms at 160 MHz, and only when a sync
           // was found but no frame decoded.
-          if (repair_by_insertion(bits, payload_bit, candidate)) {
-            if (decode(candidate, frame, &reason)) {
-              ok = true;
-              repaired = true;
-            }
-          }
+          ok = repair_by_insertion(bits, n, payload_bit, candidate);
         }
         if (ok) {
           for (size_t i = 0; i < FRAME_BYTES; i++) {
@@ -704,14 +744,11 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
           if (inverted_used != nullptr) {
             *inverted_used = invert;
           }
-          if (repaired_out != nullptr) {
-            *repaired_out = repaired;
-          }
           return true;
         }
         // Sync word found but frame REFUSED: the real decoding-noise counter, distinct from
         // "nothing reaches the chip".
-        if (rejected_out != nullptr && marge == 0) {
+        if (rejected_out != nullptr && repair && marge == 0) {
           (*rejected_out)++;
         }
       }
@@ -720,44 +757,33 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
   return false;
 }
 
-// Full chain: measure the bit period ON THE BURST first (no station constant), then, if the estimate
-// fails or is wrong, try the fixed fallback grid — each candidate with both polarities and the
-// bounded repairs. `period_used` is in TENTHS of µs.
+// Full chain: the bit period MEASURED on the burst first (no station constant), then the fixed
+// fallback grid for when the estimate is refused (noise) or off, each with both polarities.
+// Two passes over ALL the periods: the repairs run only if no period decodes directly, or a repair at
+// the first period would win over an exact frame at the next one. `period_used` is in TENTHS of µs.
 inline bool decode_timings(const int32_t *timings, size_t count, const int32_t *periods,
                            size_t period_count, uint8_t *bits, size_t max_bits, uint8_t *raw_out,
                            int32_t *period_used, bool *inverted_used,
                            size_t *rejected_out = nullptr, bool *repaired_out = nullptr) {
-  if (count < MIN_TIMINGS) {
-    return false;
-  }
   if (repaired_out != nullptr) {
     *repaired_out = false;
   }
-  bool repaired = false;
-
-  // 1. MEASURED PERIOD (normal path, and the only one valid for an unknown board).
-  const int32_t mesuree = estimate_period_x10(timings, count);
-  if (mesuree != 0 &&
-      try_period(timings, count, mesuree, bits, max_bits, raw_out, inverted_used, rejected_out,
-                      &repaired)) {
-    if (period_used != nullptr) {
-      *period_used = mesuree;
-    }
-    if (repaired_out != nullptr) {
-      *repaired_out = repaired;
-    }
-    return true;
+  if (count < MIN_TIMINGS) {
+    return false;
   }
-
-  // 2. FALLBACK: the fixed grid, for when the estimate is refused (noise) or off.
-  for (size_t p = 0; p < period_count; p++) {
-    if (try_period(timings, count, periods[p] * 10, bits, max_bits, raw_out, inverted_used,
-                        rejected_out, &repaired)) {
+  const int32_t measured = estimate_period_x10(timings, count);
+  for (const bool repair : {false, true}) {
+    for (size_t p = 0; p <= period_count; p++) {
+      const int32_t period = p == 0 ? measured : periods[p - 1] * 10;
+      if (period == 0 || !try_period(timings, count, period, repair, bits, max_bits, raw_out,
+                                     inverted_used, rejected_out)) {
+        continue;
+      }
       if (period_used != nullptr) {
-        *period_used = periods[p] * 10;
+        *period_used = period;
       }
       if (repaired_out != nullptr) {
-        *repaired_out = repaired;
+        *repaired_out = repair;
       }
       return true;
     }

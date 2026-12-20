@@ -266,6 +266,8 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // Refusals in a row of each gate: the way out when the reference itself is wrong.
   vevor::RefusalStreak rain_streak_{};
   vevor::RefusalStreak temp_streak_{};
+  // Repaired frames waiting for a reference (see repair_gate).
+  vevor::RepairStreak repair_streak_{};
   // --- Silent captures: the FAST symptom of a chip that stopped delivering --------------------
   // Measured on this hardware: a burst is 176-184 pulses, a FRAGMENT (the C3's RMT cuts a burst in
   // two) is ~70-96, and a DEAF chip delivers 2-7. The threshold therefore separates a fragment
@@ -296,6 +298,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   bool has_last_received_{false};
   // Last ACCEPTED frame, as handed to the YAML: the reference of the continuity guards.
   uint8_t last_frame_[vevor::FRAME_BYTES]{};
+  uint32_t last_frame_ms_{0};
   bool has_last_frame_{false};
 
   // --- State that must survive a reboot (NVS, see pref_state_ in setup()) ---------------------
