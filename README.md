@@ -126,11 +126,17 @@ are what automations should bind to. Changing a name in an already-running insta
 Values outside the accepted ranges are **not** published: the frame is rejected and counted instead
 (see the plausibility gate in `vevor_protocol.h`).
 
+After **5 minutes without an accepted frame**, these eight measurements become `unknown` in Home
+Assistant, so an old value never passes for a current one. The next frame brings them back. If your
+YAML is a copy older than this behaviour, add the `on_stale:` block and the `Last frame age` sensor
+from [`esphome/vevor-7in1.yaml`](esphome/vevor-7in1.yaml).
+
 ### Reception quality
 
 | Entity (`name:`) | Type | Unit | What it is |
 |---|---|---|---|
-| `Reception rate` | sensor (diagnostic) | % | share of the station's **own** transmissions actually decoded, over its last 30 frames (~10 min), computed from the station's counter — not from elapsed time |
+| `Reception rate` | sensor (diagnostic) | % | share of the station's **own** transmissions actually decoded, over its last 30 frames (~10 min), computed from the station's counter, plus the emissions missed since the last frame: it falls during an outage |
+| `Last frame age` | sensor (diagnostic) | s | time since the last accepted frame, refreshed every 10 s; `unknown` until the first frame after a boot. The entity to build an alert on |
 | `Reception window decoded` | sensor (diagnostic) | – | the first term of that ratio, so a dashboard can read `29 / 30` instead of trusting a percentage |
 | `Reception window emitted` | sensor (diagnostic) | – | the second term of that ratio |
 

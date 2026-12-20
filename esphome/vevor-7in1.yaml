@@ -161,6 +161,20 @@ vevor_7in1:
           id(light_lux).publish_state(f.lux);
           // One line per frame (one every 20 s). Deliberately at INFO: the host tools read it.
           ESP_LOGI("v7in1", "V7IN1 OK %s", vevor::to_json(f).c_str());
+  # No frame for 5 minutes: "unknown" rather than an old measurement that looks current. The next
+  # frame brings the values back. The battery flag, station ID and TX counter keep their last value:
+  # they describe the last frame, and a low battery may be the very reason for the silence.
+  on_stale:
+    then:
+      - lambda: |-
+          id(temperature).publish_state(NAN);
+          id(humidity).publish_state(NAN);
+          id(wind_speed).publish_state(NAN);
+          id(wind_gust).publish_state(NAN);
+          id(wind_direction).publish_state(NAN);
+          id(rain_total).publish_state(NAN);
+          id(uv_index).publish_state(NAN);
+          id(light_lux).publish_state(NAN);
 
 interval:
   # TODO: these publications are still YAML logic; they belong in the component.
@@ -172,6 +186,7 @@ interval:
           id(rejected_sensor).publish_state(id(vevor_rx).get_rejected());
           id(duplicates_sensor).publish_state(id(vevor_rx).get_duplicates());
           id(other_station_id_sensor).publish_state(id(vevor_rx).get_other_station_id());
+          id(last_frame_age_sensor).publish_state(id(vevor_rx).get_last_frame_age());
           id(reception_rate_sensor).publish_state(id(vevor_rx).get_reception_rate());
           id(window_decoded_sensor).publish_state(id(vevor_rx).get_window_decoded());
           id(window_emitted_sensor).publish_state(id(vevor_rx).get_window_emitted());
@@ -371,8 +386,17 @@ sensor:
     id: duplicates_sensor
     accuracy_decimals: 0
     entity_category: diagnostic
+  # Time since the last accepted frame; unknown until the first one after a boot.
+  - platform: template
+    name: "Last frame age"
+    id: last_frame_age_sensor
+    unit_of_measurement: "s"
+    device_class: duration
+    accuracy_decimals: 0
+    entity_category: diagnostic
   # Share of the station's OWN transmissions actually decoded, over the last 30 frames (~10 min),
-  # computed in the component from the station's counter — not from elapsed time.
+  # computed in the component from the station's counter, plus the emissions missed since the last
+  # frame: it falls during an outage instead of freezing.
   - platform: template
     name: "Reception rate"
     id: reception_rate_sensor

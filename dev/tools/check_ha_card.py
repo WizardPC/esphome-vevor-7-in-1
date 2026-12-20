@@ -60,7 +60,8 @@ EXCEPTIONS_HA = ("rain_hour", "rain_day", "rain_week", "rain_month", "rain_year"
 # since. Deliberately kept APART from EXCEPTIONS_HA: those five are permanent (the owner's helpers),
 # these must be removed from here as soon as the listing reports them — otherwise the entry would
 # silently mask a genuine disappearance later. Printed on every run so it cannot go unnoticed.
-PENDING_FLASH = ("relearn_station_id", "other_station_id")   # 19/12/2026, not flashed yet
+PENDING_FLASH = ("relearn_station_id", "other_station_id",   # 19/12/2026, not flashed yet
+                 "last_frame_age")                          # 20/12/2026, not flashed yet
 
 CARDS = (("fr", ROOT / "examples" / "ha-card-fr.yaml"),
          ("en", ROOT / "examples" / "ha-card-en.yaml"))

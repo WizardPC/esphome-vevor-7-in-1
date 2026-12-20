@@ -36,6 +36,13 @@ void Vevor7in1::loop() {
     this->save_state_(false);
   }
 
+  if (this->measurements_live_ && now - this->last_frame_ms_ >= vevor::STALE_AFTER_MS) {
+    this->measurements_live_ = false;
+    ESP_LOGW(TAG, "no frame accepted for %u s: the measurements are out of date (on_stale)",
+             (unsigned) ((now - this->last_frame_ms_) / 1000u));
+    this->stale_trigger_.trigger();
+  }
+
   if (!this->receiver_dumped_ || (this->heartbeats_ % 12u) == 0u) {
     // Once at boot, then every minute: the first dump runs BEFORE the API is reachable, so once is
     // not enough to read it from outside.
@@ -367,6 +374,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   memcpy(this->last_frame_, raw, vevor::FRAME_BYTES);
   this->last_frame_ms_ = now;
   this->has_last_frame_ = true;
+  this->measurements_live_ = true;
   this->reference_station_ = frame_id;
 
   this->decoded_++;
@@ -635,6 +643,13 @@ void Vevor7in1::update_rate_window_(uint8_t counter) {
   }
 }
 
+float Vevor7in1::get_last_frame_age() const {
+  if (this->frames_ == 0u) {
+    return NAN;
+  }
+  return (float) ((millis() - this->last_frame_ms_) / 1000u);
+}
+
 float Vevor7in1::get_reception_rate() const {
   uint32_t decoded = 0;
   uint32_t emitted = 0;
@@ -666,9 +681,12 @@ uint32_t Vevor7in1::get_window_emitted() const {
 void Vevor7in1::compute_rate_window_(uint32_t &decoded, uint32_t &emitted) const {
   decoded = 0;
   emitted = 0;
-  if (this->window_count_ < 2) {
-    return;   // not enough to measure yet: at least two frames are needed, i.e. one interval
+  if (this->window_count_ == 0) {
+    return;
   }
+  // The silence still running. A single frame has no interval yet, but what follows it can be missed.
+  const size_t last = (this->window_head_ + RATE_WINDOW - 1) % RATE_WINDOW;
+  emitted = vevor::missed_emissions(millis() - this->window_times_[last]);
   const size_t first = (this->window_head_ + RATE_WINDOW - this->window_count_) % RATE_WINDOW;
   for (size_t i = 0; i + 1 < this->window_count_; i++) {
     const size_t a = (first + i) % RATE_WINDOW;

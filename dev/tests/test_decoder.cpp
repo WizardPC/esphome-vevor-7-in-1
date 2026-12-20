@@ -882,6 +882,18 @@ static void test_watch_policy() {
   expect(!vevor::restart_braked(10, 45), "braked: one slot in 45 still restarts");
 }
 
+static void test_reception_loss() {
+  printf("Reception loss: emissions missed since the last frame\n");
+  expect(vevor::missed_emissions(0) == 0, "frame just received: nothing missed");
+  expect(vevor::missed_emissions(20007) == 0, "next frame due now: not missed yet");
+  expect(vevor::missed_emissions(29000) == 0, "9 s late: still not missed");
+  expect(vevor::missed_emissions(31000) == 1, "11 s late: one missed");
+  expect(vevor::missed_emissions(2 * 20007) == 1, "second one due now: only the first is missed");
+  expect(vevor::missed_emissions(vevor::STALE_AFTER_MS) == 14, "5 min: 14 missed, the 15th due");
+  expect(vevor::missed_emissions(8u * 3600u * 1000u) == 1438, "8 h: 1438 missed");
+  expect(vevor::missed_emissions(0xFFFFFFFFu) == 214672, "largest duration: no overflow");
+}
+
 static void test_station_votes() {
   printf("Station votes: how an ID is confirmed\n");
   vevor::StationVotes v;
@@ -1119,6 +1131,7 @@ int main() {
   test_rain_plausible();
   test_reparation_vent_nul();
   test_watch_policy();
+  test_reception_loss();
   test_station_votes();
   test_gates();
   test_repaired_frames();
