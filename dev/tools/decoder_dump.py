@@ -90,7 +90,7 @@ def bits_from_durations(durations: list[int], period: int, invert: bool) -> str:
 
 
 def plausibility_gate(b: bytes):
-    """Same PHYSICAL checks as the firmware (includes/vevor_protocol.h).
+    """Same PHYSICAL checks as the firmware (vevor_protocol.h).
 
     Return None if the frame is plausible, else the name of the refusal. Without this gate the
     tool called a frame "valid" for candidates the firmware refuses: header + checksum + counter

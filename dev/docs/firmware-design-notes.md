@@ -213,8 +213,9 @@ component itself owns (`number/`, `button/`).
   restart covers the 05/10 measurement, where saturated captures were ALSO a chip state that a
   restart cured.
 * **Live radio settings write their initial value at boot.** The `RX filter bandwidth` entity
-  overrides the compiled `bw_khz` when its `initial_value` is stale — caught before a flash on
-  05/10/2026 (a board stuck at 100 kHz while the YAML said 162). The two must stay in step.
+  overrode the compiled `bw_khz` when its `initial_value` was stale — caught before a flash on
+  05/10/2026 (a board stuck at 100 kHz while the YAML said 162). The four `initial_value` now read the
+  substitutions (`${bw_khz}`…), so the two cannot diverge: never put a literal back there.
 * **Station ID pinning.** 0 learns the first station CONFIRMED; any other value pins it and drops
   every other ID, which is how a neighbour's station on the same protocol stays out. The filter runs
   BEFORE the rain and temperature gates, so a neighbour never becomes their reference. The ID

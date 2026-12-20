@@ -128,8 +128,10 @@ Values outside the accepted ranges are **not** published: the frame is rejected 
 
 After **5 minutes without an accepted frame**, these eight measurements become `unknown` in Home
 Assistant, so an old value never passes for a current one. The next frame brings them back. If your
-YAML is a copy older than this behaviour, add the `on_stale:` block and the `Last frame age` sensor
-from [`esphome/vevor-7in1.yaml`](esphome/vevor-7in1.yaml).
+YAML is a copy older than this behaviour, add three things from
+[`esphome/vevor-7in1.yaml`](esphome/vevor-7in1.yaml): the `on_stale:` block, the `Last frame age` sensor,
+and the `id(last_frame_age_sensor).publish_state(…)` line under `interval:`, without which that sensor
+stays `unknown`.
 
 ### Reception quality
 
@@ -153,7 +155,7 @@ from [`esphome/vevor-7in1.yaml`](esphome/vevor-7in1.yaml).
 | `RMT captures` | sensor (diagnostic) | – | bursts captured on GDO0 (0 = nothing reaches the chip) |
 | `Duplicates ignored` | sensor (diagnostic) | – | burst delivered twice by the RMT within 5 s |
 | `Last raw frame` | text_sensor (diagnostic) | – | last published frame (21 hex bytes), as received — except after a rain refusal, where it carries the last good total; the refused bytes are in the log |
-| `Last verdict` | text_sensor (diagnostic) | – | `ok` or a reason — verdict on the last delivered frame |
+| `Last verdict` | text_sensor (diagnostic) | – | `ok` once a frame has been published. Refused frames never change it: look at `Rejected frames` and the log |
 | `Reset reason` | text_sensor (diagnostic) | – | why the ESP32 restarted (`Brownout`, `Task Watchdog`, `Panic`, `power-on event`, …) |
 
 A few counters are visible in the board's log rather than as entities — among them the rain
@@ -174,6 +176,12 @@ refusals, which is what to look for if the rain value ever stops moving when you
 | `Dump pulses` | button (config) | – | logs the raw pulse durations of the next captures (the only way to analyse the real waveform from outside) |
 | `Re-apply radio config` | button (config) | – | re-runs the radio re-arm sequence (`cc1101.reset`) |
 | `Restart board` | button (config) | – | reboot — the remedy for the mute-chip condition |
+
+The four radio settings are for live trials: a reboot returns to the YAML. To keep a value, change the
+substitution at the top of the YAML (`freq_mhz`, `bw_khz`, `symbol_rate`, `deviation_khz`) and reflash.
+If your YAML is an older copy, its `initial_value:` lines under `number:` hold fixed numbers that
+override those substitutions at boot: replace them with `${freq_mhz}`, `${bw_khz}`, `${symbol_rate}`
+and `${deviation_khz}`.
 
 ---
 

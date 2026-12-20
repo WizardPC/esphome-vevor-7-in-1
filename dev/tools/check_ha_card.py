@@ -93,7 +93,8 @@ if "--refresh" in sys.argv:
     head = [
         "# Entities actually exposed by Home Assistant — measured, not inferred.",
         "#",
-        f"# Source      = Home Assistant REST API, {HA_URL}/api/states",
+        # Never the real address: this file is versioned.
+        "# Source      = Home Assistant REST API, <home-assistant>/api/states",
         f"# Measured on = {datetime.now().strftime('%d/%m/%Y %H:%M')} (local time)",
         f"# Prefix      = {prefix}   (read, never derived)",
         "# Refresh     = .venv/bin/python dev/tools/check_ha_card.py --refresh",
