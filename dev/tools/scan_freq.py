@@ -13,6 +13,9 @@ Usage:
 
 A step must last at least ~25 s: the station only emits one burst every 20 s.
 
+At the end of a sweep, interrupted or not, the frequency the board had before is written back:
+the sweep never leaves the radio on its last step.
+
 Return codes:
     0  sweep measured; a total of 0 frames is a RESULT ("no frame"), not a failure;
     2  technical failure: connection, exception, or frequency write NOT accepted (read back != requested);
@@ -29,7 +32,7 @@ import time
 import asyncio
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-from _common import (Device, RC_ERROR, RC_NULL_MEASUREMENT, RC_OK,  # noqa: E402
+from _common import (Device, FREQ_RE, RC_ERROR, RC_NULL_MEASUREMENT, RC_OK,  # noqa: E402
                      VALID_RE, atomic_write_json, resolve_key)
 
 
@@ -67,6 +70,41 @@ async def scan(dev: Device, start: float, stop: float, step: float,
         print("# NULL MEASUREMENT: \"Valid frames\" entity missing — no counter to read",
               file=sys.stderr)
         return None
+    initial = await _current_freq(dev)
+    try:
+        return await _sweep(dev, start, stop, step, dwell, settle)
+    finally:
+        await _restore_freq(dev, initial)
+
+
+async def _current_freq(dev: Device, timeout_s: float = 5.0) -> float | None:
+    """Frequency in use before the sweep. States arrive just after the connection: wait for it."""
+    k = dev.key_of(FREQ_RE)
+    if k is None:
+        return None
+    for _ in range(int(timeout_s / 0.25)):
+        try:
+            v = float(dev.state.get(k))
+            if not math.isnan(v):
+                return v
+        except (TypeError, ValueError):
+            pass
+        await asyncio.sleep(0.25)
+    return None
+
+
+async def _restore_freq(dev: Device, mhz: float | None) -> None:
+    if mhz is None:
+        print("# WARNING: starting frequency unknown, the radio stays on the last step — "
+              "set it back with --set", file=sys.stderr)
+        return
+    dev.set_freq(mhz)
+    await asyncio.sleep(1.0)   # let the command leave before the connection closes
+    print(f"# frequency set back to {mhz} MHz (its value before the sweep)")
+
+
+async def _sweep(dev: Device, start: float, stop: float, step: float,
+                 dwell: float, settle: float) -> list[dict]:
     freqs = []
     f = start
     while f <= stop + 1e-9:

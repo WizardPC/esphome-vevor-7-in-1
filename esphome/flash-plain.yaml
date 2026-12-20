@@ -9,9 +9,11 @@
 # Nothing is built from this file (it has no radio component): pass `--file` with the binary
 # already built by vevor-7in1.yaml.
 
-# Usage:
+# Usage (the secrets are those of vevor-7in1.yaml: same folder, same secrets.yaml):
 #   .venv/bin/esphome upload esphome/flash-plain.yaml --device <board-ip> \
 #       --file esphome/.esphome/build/vevor-7in1/build/firmware.ota.bin
+# `--device` gives the board's address: no `use_address` here, so this file needs no secret
+# beyond the four required ones.
 
 esphome:
   name: vevor-7in1
@@ -20,7 +22,7 @@ esphome:
 esp32:
   board: esp32-c3-devkitm-1
   framework:
-    type: arduino
+    type: esp-idf           # same as vevor-7in1.yaml
 
 logger:
 
@@ -35,4 +37,3 @@ ota:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
-  use_address: !secret use_address

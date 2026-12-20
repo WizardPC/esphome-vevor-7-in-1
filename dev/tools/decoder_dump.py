@@ -180,9 +180,9 @@ def main() -> int:
             # Nothing valid: show the best period's bytes for visual judgement.
             for period in PERIODS[:2]:
                 bits = bits_from_durations(durations, period, False)
-                bytes = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits) // 8 * 8, 8))[:12]
+                head = bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits) // 8 * 8, 8))[:12]
                 print(f"  (period {period} µs, no inversion) first bytes: "
-                      f"{' '.join(f'{x:02x}' for x in bytes)}")
+                      f"{' '.join(f'{x:02x}' for x in head)}")
         report.append({"capture": nc, "duration_count": len(durations), "frame": found})
 
     valid_count = sum(1 for r in report if r["frame"] and r["frame"].get("valid"))
