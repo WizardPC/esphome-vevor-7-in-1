@@ -44,7 +44,7 @@ def read_subs(path: pathlib.Path) -> dict:
     txt = path.read_text()
     subs = {}
     for name in ("freq_mhz", "deviation_khz", "symbol_rate", "bw_khz"):
-        m = re.search(rf'^\s*{name}:\s*"([^"]+)"', txt, re.M)
+        m = re.search(rf'^\s*{name}:\s*"?([0-9.]+)"?', txt, re.M)
         if not m:
             raise SystemExit(f"substitution missing from the YAML: {name}")
         subs[name] = float(m.group(1))
@@ -160,18 +160,27 @@ def main() -> int:
           res["dev_plus_rate_over_bw2"] < 1.0,
           f"(dev + rate/2) / (BW/2) = {res['dev_plus_rate_over_bw2']:.2f} "
           f"(< 1 required, otherwise bit clipping)")
-    check("sync_16_16_ca_54", y["sync_mode"] == "16/16" and y["sync1"].upper().endswith("CA")
-          and y["sync0"].upper().endswith("54"),
-          f"sync_mode={y['sync_mode']} sync1={y['sync1']} sync0={y['sync0']} "
-          f"(rtl_433 expects ...CA CA 54)")
+    # Sync word and packet length only exist for the chip's packet engine. The shipped YAML uses
+    # the asynchronous path (GDO0 -> RMT, software decoder): there, the decoder finds the AA 00
+    # header and checks the 21 bytes itself, and these registers play no part.
+    packet_mode = y["packet_mode"].lower() == "true"
+    if packet_mode:
+        check("sync_16_16_ca_54", y["sync_mode"] == "16/16" and y["sync1"].upper().endswith("CA")
+              and y["sync0"].upper().endswith("54"),
+              f"sync_mode={y['sync_mode']} sync1={y['sync1']} sync0={y['sync0']} "
+              f"(rtl_433 expects ...CA CA 54)")
     check("no_whitening_no_manchester",
           y["whitening"].lower() == "false" and y["manchester"].lower() == "false"
           and y["crc_enable"].lower() == "false",
           f"whitening={y['whitening']} manchester={y['manchester']} crc={y['crc_enable']} "
           f"(rtl_433 demodulates NRZ without whitening)")
-    check("packet_mode_fixed_length", y["packet_mode"].lower() == "true"
-          and y["packet_length"] == "21",
-          f"packet_mode={y['packet_mode']} packet_length={y['packet_length']} (21 useful bytes)")
+    if packet_mode:
+        check("packet_length_21", y["packet_length"] == "21",
+              f"packet_length={y['packet_length']} (21 useful bytes)")
+    else:
+        v.append({"check": "packet_engine", "ok": True, "skipped": True,
+                  "detail": "asynchronous mode (no packet_mode): sync word and packet length "
+                            "are left to the software decoder, not checked"})
 
     res["ok"] = ok
     OUT.parent.mkdir(parents=True, exist_ok=True)
@@ -188,7 +197,8 @@ def main() -> int:
           f"(DRATE_E={DRATE_E} M={DRATE_M}, MDMCFG4=0x{MDMCFG4:02X})")
     print(f"(dev + rate/2)/(BW/2) = {res['dev_plus_rate_over_bw2']:.2f}")
     for item in v:
-        print(f"  [{'OK ' if item['ok'] else 'KO '}] {item['check']}: {item['detail']}")
+        tag = "-- " if item.get("skipped") else ("OK " if item["ok"] else "KO ")
+        print(f"  [{tag}] {item['check']}: {item['detail']}")
     print("VERDICT:", "OK" if ok else "KO")
     return 0 if ok else 1
 
