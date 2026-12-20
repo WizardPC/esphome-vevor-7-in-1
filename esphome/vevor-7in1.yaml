@@ -71,9 +71,9 @@ wifi:
   # antenna, this is what keeps the Wi-Fi from coupling into the CC1101 next to it; raise it only
   # if your access point refuses that level.
   output_power: 8.5dB
-  # Fallback access point: if the board cannot join your network, it raises its own AP for
-  # `ap_timeout` (90 s by default), which is what makes the captive portal below reachable —
-  # instead of the device needing a USB re-flash after a Wi-Fi typo.
+  # Fallback access point: if the board cannot join your network, it raises its own AP after
+  # `ap_timeout` (90 s by default) without a connection, which is what makes the captive portal
+  # below reachable — instead of the device needing a USB re-flash after a Wi-Fi typo.
   ap:
     ssid: "Vevor 7-in-1 setup"
     password: !secret ap_password
@@ -232,9 +232,9 @@ number:
     name: "Station ID (0 = learn)"
     entity_category: config
   # Radio settings exposed so they can be swept live: the driver registers cc1101.set_* actions, so
-  # a change needs no recompile. No restore_value: a reboot returns to the compiled values. Their
-  # initial_value MUST match the substitutions above — these entities WRITE their initial value at
-  # boot, so a stale 100 here silently overrides a compiled 162.
+  # a change needs no recompile. No restore_value: a reboot returns to the compiled values. These
+  # entities WRITE their initial value at boot, so it comes from the substitutions above: a literal
+  # here would silently override them. Change the substitutions, nothing else.
   - platform: template
     name: "CC1101 frequency"
     id: freq_number
@@ -242,7 +242,7 @@ number:
     min_value: 430.0
     max_value: 930.0
     step: 0.005
-    initial_value: 868.35
+    initial_value: ${freq_mhz}
     optimistic: true
     restore_value: false
     entity_category: config
@@ -256,7 +256,7 @@ number:
     min_value: 58
     max_value: 812
     step: 1
-    initial_value: 162
+    initial_value: ${bw_khz}
     optimistic: true
     restore_value: false
     entity_category: config
@@ -270,7 +270,7 @@ number:
     min_value: 600
     max_value: 500000
     step: 50
-    initial_value: 11111
+    initial_value: ${symbol_rate}
     optimistic: true
     restore_value: false
     entity_category: config
@@ -284,7 +284,7 @@ number:
     min_value: 1.5
     max_value: 381
     step: 0.5
-    initial_value: 70
+    initial_value: ${deviation_khz}
     optimistic: true
     restore_value: false
     entity_category: config
@@ -427,7 +427,8 @@ text_sensor:
     name: "Last raw frame"
     id: raw_sensor
     entity_category: diagnostic
-  # Verdict on the last frame handed over: "ok", or the reason it was refused.
+  # "ok" since the first published frame. The component only hands over validated frames, so a refusal
+  # never shows here: see "Rejected frames" and the log. Any other value means a firmware bug.
   - platform: template
     name: "Last verdict"
     id: reason_sensor

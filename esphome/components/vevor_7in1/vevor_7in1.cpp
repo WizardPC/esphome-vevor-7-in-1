@@ -3,7 +3,7 @@
 
 // This file holds ONLY the receiver wiring, the stitching of cut bursts, the deduplication of
 // double deliveries and the heartbeat. All protocol logic (pulses -> bits -> bytes -> values) is in
-// includes/vevor_protocol.h (testable off-hardware). No SPI access (see vevor_7in1.h).
+// vevor_protocol.h (testable off-hardware). No SPI access (see vevor_7in1.h).
 
 namespace esphome {
 namespace vevor_7in1 {
@@ -122,7 +122,7 @@ void Vevor7in1::on_safe_shutdown() {
 }
 
 size_t Vevor7in1::build_stitched_(const int32_t *timings, size_t count) {
-  // The logic lives in includes/vevor_protocol.h (stitch_fragments), testable off-hardware: here we
+  // The logic lives in vevor_protocol.h (stitch_fragments), testable off-hardware: here we
   // only give it a reusable buffer.
   const size_t need = this->prev_fragment_.size() + count;
   if (this->stitched_.size() < need) {
@@ -194,7 +194,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
 
   // A capture is a burst FRAGMENT if too short to carry a whole one: measured, a useful burst is
   // 176-184 pulses and the C3's RMT sometimes cuts it in two (96 + 82, 94 + 70...). Stitching only
-  // makes sense then; the predicate lives in includes/vevor_protocol.h (test_fragment_policy()).
+  // makes sense then; the predicate lives in vevor_protocol.h (test_fragment_policy()).
   const bool fragment = vevor::is_fragment(timings.size());
 
   uint8_t raw[vevor::FRAME_BYTES];
@@ -388,7 +388,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
            repaired ? ", REPAIRED" : "", (unsigned) vevor::FRAME_BYTES);
 
   // The frame is handed back TO the YAML, which publishes the sensors: the component does not know
-  // the entities, and the protocol logic stays testable off-hardware in includes/vevor_protocol.h.
+  // the entities, and the protocol logic stays testable off-hardware in vevor_protocol.h.
   std::vector<uint8_t> payload(raw, raw + vevor::FRAME_BYTES);
   this->frame_trigger_.trigger(payload);
   return true;

@@ -1,6 +1,6 @@
 # Entities actually exposed by Home Assistant — measured, not inferred.
 #
-# Source      = Home Assistant REST API, http://192.168.2.104/api/states
+# Source      = Home Assistant REST API, <home-assistant>/api/states
 # Measured on = 07/10/2026 15:40 (local time)
 # Prefix      = jardin_vevor_7_in_1_weather_station   (read, never derived)
 # Refresh     = .venv/bin/python dev/tools/check_ha_card.py --refresh

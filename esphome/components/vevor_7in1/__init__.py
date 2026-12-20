@@ -9,7 +9,7 @@ from esphome.const import CONF_ID
 #
 # Role deliberately limited: turn pulses into bytes and hand the raw frame back to the YAML
 # (`on_frame` trigger). Protocol logic (header, checksum, counter, value ranges) lives in
-# `includes/vevor_protocol.h`, pure C++ testable without hardware (`dev/tools/run_tests.sh`).
+# `vevor_protocol.h`, pure C++ testable without hardware (`dev/tools/run_tests.sh`).
 #
 # NO BIT-PERIOD SETTING, on purpose. The bit period is MEASURED on every burst
 # (estimate_period_x10) and several nearby values are tried on each capture: the station's crystal
@@ -20,7 +20,7 @@ from esphome.const import CONF_ID
 # with it, 5 frames/60 s without it. Removed, not disabled; the chip must stay the only device on
 # its bus (see dev/docs/firmware-design-notes.md).
 
-CODEOWNERS = ["@projet-vevor-7in1"]
+CODEOWNERS = ["@WizardPC"]
 DEPENDENCIES = ["remote_receiver", "cc1101"]
 
 CONF_RECEIVER_ID = "receiver_id"
