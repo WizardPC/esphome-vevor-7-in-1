@@ -195,6 +195,10 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   void dump_receiver_config_();
 
   Trigger<std::vector<uint8_t>> *get_frame_trigger() { return &this->frame_trigger_; }
+  // Fires ONCE when no frame was accepted for STALE_AFTER_MS: the moment to withdraw the measurements.
+  Trigger<> *get_stale_trigger() { return &this->stale_trigger_; }
+  // Seconds since the last ACCEPTED frame, NaN when there was none since boot.
+  float get_last_frame_age() const;
   uint32_t get_frames() const { return this->frames_; }
   uint32_t get_captures() const { return this->captures_; }
   uint32_t get_duplicates() const { return this->duplicates_; }
@@ -214,7 +218,8 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   uint32_t get_rearms_surdite() const { return this->deaf_rearms_; }
 
   // Conform reception rate, in percent: the share of the station's EMISSIONS actually decoded
-  // over the last RATE_WINDOW frames (NaN while there is not enough to measure). It relies on the
+  // over the last RATE_WINDOW frames, plus those missed SINCE the last one: otherwise the rate would
+  // freeze at its last value during an outage (NaN while there is not enough to measure). It relies on the
   // station's counter: it advances 39 units every 20 s (measured: 1 unit = 0.513 s) and NEVER
   // skips a value — verified on 589 frames, including eight hours of reception outage. It is
   // therefore the counter that says how many emissions were missed, not elapsed time, which
@@ -237,6 +242,10 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
 
   remote_receiver::RemoteReceiverComponent *receiver_{nullptr};
   Trigger<std::vector<uint8_t>> frame_trigger_;
+  Trigger<> stale_trigger_;
+  // The entities hold measurements younger than STALE_AFTER_MS. Apart from has_last_frame_, which a
+  // station change clears while the old station's measurements are still displayed.
+  bool measurements_live_{false};
   // No bit-period setting here on purpose: the period is MEASURED on every burst
   // (estimate_period_x10 in vevor_protocol.h), so a configured constant would be a knob nothing
   // reads — and the value actually used is already logged for every frame.

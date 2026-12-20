@@ -26,6 +26,8 @@ DEPENDENCIES = ["remote_receiver", "cc1101"]
 CONF_RECEIVER_ID = "receiver_id"
 CONF_RADIO_ID = "radio_id"
 CONF_ON_FRAME = "on_frame"
+# Fires once when no frame was accepted for 5 min: the YAML then withdraws the measurements.
+CONF_ON_STALE = "on_stale"
 # Station identity pin. 0 (default) = learn the first station confirmed by several frames; any other value pins that
 # station and drops every other ID (a neighbour's station on the same protocol). Decimal, like the
 # "Station ID" sensor publishes it: 33995 = 0x84cb.
@@ -53,6 +55,7 @@ CONFIG_SCHEMA = (
             cv.Optional(CONF_RADIO_ID): cv.use_id(cc1101.CC1101Component),
             cv.Optional(CONF_STATION_ID, default=0): cv.int_range(min=0, max=0xFFFF),
             cv.Optional(CONF_ON_FRAME): automation.validate_automation(single=True),
+            cv.Optional(CONF_ON_STALE): automation.validate_automation(single=True),
         }
     )
     .extend(cv.COMPONENT_SCHEMA)
@@ -85,4 +88,9 @@ async def to_code(config):
             var.get_frame_trigger(),
             [(cg.std_vector.template(cg.uint8), "x")],
             config[CONF_ON_FRAME],
+        )
+
+    if CONF_ON_STALE in config:
+        await automation.build_automation(
+            var.get_stale_trigger(), [], config[CONF_ON_STALE]
         )

@@ -376,6 +376,24 @@ inline bool restart_braked(uint32_t reboots, uint32_t deaf_slots) {
 }
 
 // ---------------------------------------------------------------------------------------
+// RECEPTION LOSS (pure, so it is testable off-board)
+// ---------------------------------------------------------------------------------------
+// The station transmits every 39 counter units of 0.513 s.
+static constexpr uint32_t EMISSION_PERIOD_MS = 20007;
+
+// Emissions missed since the last accepted frame. One is missed only once it is half a period late,
+// so a healthy link never loses a point between two frames.
+inline uint32_t missed_emissions(uint32_t since_last_ms) {
+  return since_last_ms < EMISSION_PERIOD_MS / 2
+             ? 0u
+             : (since_last_ms - EMISSION_PERIOD_MS / 2) / EMISSION_PERIOD_MS;
+}
+
+// Without a new frame for this long (15 emissions), the published measurements no longer describe the
+// weather. Beyond the 182 s a busy band was measured to last, and the 180 s of the deaf restart.
+static constexpr uint32_t STALE_AFTER_MS = 300000;
+
+// ---------------------------------------------------------------------------------------
 // STATION VOTES (pure, so it is testable off-board)
 // ---------------------------------------------------------------------------------------
 // One valid frame is not enough to name a station: it can be a neighbour heard once, or a repaired

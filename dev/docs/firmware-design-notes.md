@@ -253,6 +253,14 @@ component itself owns (`number/`, `button/`).
   are protected as well. A repaired frame is still dropped whole, because the rain is what betrays a
   misplaced repair (zero-wind-fabrication.md). Known limit: the temperature has no reference after a
   reboot, so the first frame is taken as it comes.
+* **A reception loss must show — added 20/12/2026.** The entities used to keep their last value for
+  ever and the rate, computed between received frames only, stayed at 100 % (simulated: 8 h of
+  outage). Now `on_stale` fires once after 5 min without an accepted frame (`STALE_AFTER_MS`, beyond
+  the 180 s deaf restart and the 182 s busy band measured on 08/10) and the YAML publishes NaN, which
+  Home Assistant shows as `unknown`: only a lost connection makes an ESPHome entity `unavailable`. The
+  rate also counts the emissions missed since the last frame. The criterion is the ACCEPTED frame,
+  not the decoded one: a wrong station ID freezes the measurements just as a deaf chip does. The TX
+  counter is left alone, the dashboard card dates the last frame from it.
 * **Repaired frames — reworked 20/12/2026.** The repairs run only once NO period decodes directly:
   before, a repair at the first period tried won over an exact frame at the next one (240 000
   noisy synthetic bursts: 6 555 moved from repaired to direct; of those, 366 went from false to exact
