@@ -468,8 +468,10 @@ void CC1101Component::reset() {
   this->strobe_(Command::RES);
   this->configure();
   // Reconfiguring the chip is not enough if the GDO0 interrupt was lost: loop() would stay asleep
-  // and the re-arm would recover nothing. Detach then attach is always safe.
-  if (this->gdo0_pin_ != nullptr) {
+  // and the re-arm would recover nothing. Detach then attach is always safe. Packet mode only: in
+  // async mode GDO0 carries the data, and every edge would wake loop() for nothing.
+  if (this->gdo0_pin_ != nullptr &&
+      this->state_.PKT_FORMAT == static_cast<uint8_t>(PacketFormat::PACKET_FORMAT_FIFO)) {
     this->gdo0_pin_->detach_interrupt();
     this->gdo0_pin_->attach_interrupt(&CC1101Component::gpio_intr, this, gpio::INTERRUPT_RISING_EDGE);
   }

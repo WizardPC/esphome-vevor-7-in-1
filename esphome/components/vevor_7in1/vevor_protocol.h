@@ -580,12 +580,12 @@ inline int32_t estimate_period_x10(const int32_t *timings, size_t count) {
   // Consolidation: rescale each pulse to one bit and average.
   int32_t T = (int32_t) base;
   for (int passe = 0; passe < 3; passe++) {
-    const int32_t threshold = (T * 55) / 100;
+    const int32_t threshold = (T * 55) / 100;   // tenths of µs, like T
     int64_t sum_bytes = 0;
     size_t n = 0;
     for (size_t i = 0; i < count; i++) {
       const int32_t d = timings[i] > 0 ? timings[i] : -timings[i];
-      if (d < threshold) {
+      if (d * 10 < threshold) {
         continue;
       }
       int32_t k = (d * 10 + T / 2) / T;   // number of bits in this pulse
@@ -779,6 +779,7 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
 // fallback grid for when the estimate is refused (noise) or off, each with both polarities.
 // Two passes over ALL the periods: the repairs run only if no period decodes directly, or a repair at
 // the first period would win over an exact frame at the next one. `period_used` is in TENTHS of µs.
+// `rejected_out` grows by ONE at most: every period finds the same undecodable frame again.
 inline bool decode_timings(const int32_t *timings, size_t count, const int32_t *periods,
                            size_t period_count, uint8_t *bits, size_t max_bits, uint8_t *raw_out,
                            int32_t *period_used, bool *inverted_used,
@@ -790,11 +791,12 @@ inline bool decode_timings(const int32_t *timings, size_t count, const int32_t *
     return false;
   }
   const int32_t measured = estimate_period_x10(timings, count);
+  size_t refused = 0;
   for (const bool repair : {false, true}) {
     for (size_t p = 0; p <= period_count; p++) {
       const int32_t period = p == 0 ? measured : periods[p - 1] * 10;
       if (period == 0 || !try_period(timings, count, period, repair, bits, max_bits, raw_out,
-                                     inverted_used, rejected_out)) {
+                                     inverted_used, &refused)) {
         continue;
       }
       if (period_used != nullptr) {
@@ -805,6 +807,9 @@ inline bool decode_timings(const int32_t *timings, size_t count, const int32_t *
       }
       return true;
     }
+  }
+  if (rejected_out != nullptr && refused > 0) {
+    (*rejected_out)++;
   }
   return false;
 }
