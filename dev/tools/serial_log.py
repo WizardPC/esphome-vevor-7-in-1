@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Raw read of an ESP32 serial console from this container.
 
 Usage: serial_log.py [--port /dev/ttyACM0] [--seconds 25] [--baud 115200]

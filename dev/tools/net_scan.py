@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Minimal network scanner: locates Home Assistant and the ESP32 ESPHome boards.
 
 Usage:

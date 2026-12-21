@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Flashes the firmware, over USB (--device /dev/ttyUSB0) or OTA (--device IP).
 # Usage: tools/flash.sh [target] [yaml_name]
 #   tools/flash.sh /dev/ttyUSB0

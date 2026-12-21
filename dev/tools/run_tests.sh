@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Off-hardware tests of the Vevor 7-in-1 decoder.
 #
 #   dev/tools/run_tests.sh
@@ -14,13 +15,23 @@
 set -uo pipefail
 DEV="$(cd "$(dirname "$0")/.." && pwd)"   # dev/: tools, tests, docs, logs
 ROOT="$(cd "$DEV/.." && pwd)"            # repo root: esphome/ lives here, and nothing else
-DEV_PY="$ROOT/.venv-dev/bin/python"
+# A venv keeps its interpreter in bin/ on Linux and macOS, in Scripts/ on Windows (Git Bash).
+venv_python() {
+  if [ -x "$ROOT/$1/Scripts/python.exe" ]; then
+    echo "$ROOT/$1/Scripts/python.exe"
+  else
+    echo "$ROOT/$1/bin/python"
+  fi
+}
+DEV_PY="$(venv_python .venv-dev)"
+HA_PY="$(venv_python .venv)"
+export PYTHONUTF8=1   # Windows would otherwise read and print these files in its legacy encoding
 
 if [ ! -x "$DEV_PY" ]; then
   echo "The development compiler (.venv-dev) is missing."
-  echo "Install (does not affect the ESPHome toolchain):"
-  echo "  PY=/home/\$USER/.local/share/uv/python/cpython-3.13.15-linux-x86_64-gnu/bin/python3.13"
-  echo "  \$PY -m venv $ROOT/.venv-dev && $ROOT/.venv-dev/bin/pip install ziglang"
+  echo "Install, from the repository root (does not affect the ESPHome toolchain):"
+  echo "  python -m venv .venv-dev"
+  echo "  then, with the python of that venv: -m pip install ziglang"
   exit 3
 fi
 
@@ -60,10 +71,10 @@ echo "=== 5. firmware / example cards / entity listing consistency ==="
 # This check used to live outside the suite: an entity rename or a file move could break it
 # silently. It is now a step, and its failure fails the suite. It needs PyYAML and jinja2,
 # present in the ESPHome environment.
-if [ -x "$ROOT/.venv/bin/python" ]; then
-  "$ROOT/.venv/bin/python" "$DEV/tools/check_ha_card.py" || exit 5
+if [ -x "$HA_PY" ]; then
+  "$HA_PY" "$DEV/tools/check_ha_card.py" || exit 5
 else
-  echo "SKIPPED: $ROOT/.venv/bin/python missing (ESPHome environment) — step not run." >&2
+  echo "SKIPPED: $HA_PY missing (ESPHome environment) — step not run." >&2
   echo "  Entity consistency was NOT checked." >&2
 fi
 
@@ -73,8 +84,8 @@ echo "=== 6. every template in the example cards is ACCEPTED by Home Assistant =
 # card. The offline simulation could not see it — it defined `sin` itself. This step simulates
 # nothing: it posts the real templates to HA and fails on any refusal (skipped if HA's address is
 # unknown — set $HA_URL or create .ha_url — or if HA is unreachable).
-if [ -x "$ROOT/.venv/bin/python" ]; then
-  "$ROOT/.venv/bin/python" "$DEV/tools/check_ha_templates.py" || exit 6
+if [ -x "$HA_PY" ]; then
+  "$HA_PY" "$DEV/tools/check_ha_templates.py" || exit 6
 else
-  echo "SKIPPED: $ROOT/.venv/bin/python missing — card templates NOT verified." >&2
+  echo "SKIPPED: $HA_PY missing — card templates NOT verified." >&2
 fi

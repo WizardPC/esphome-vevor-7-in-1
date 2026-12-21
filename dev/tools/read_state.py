@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Reads and prints the state of ALL board entities through the native API.
 
 Unlike `scan_freq.py --list`, which only gives entity names, several diagnostics need state

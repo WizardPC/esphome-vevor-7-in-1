@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Capture an ESPHome ESP32's logs via the native API (port 6053) for N seconds.
 
 Usage:

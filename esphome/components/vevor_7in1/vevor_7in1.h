@@ -173,7 +173,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
                        "continuity guard)",
                   (unsigned) this->captures_, (unsigned) this->frames_,
                   (unsigned) this->rejected_, (unsigned) this->duplicates_,
-                  (unsigned) this->repairs_, (unsigned) this->repairs_rejetees_);
+                  (unsigned) this->repairs_, (unsigned) this->repairs_refused_);
   }
 
   // Deliberately PRIMARY: in `remote_base`, secondary dumpers are called only if NO primary dumper
@@ -187,7 +187,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // #1-#3 are already past when the API becomes reachable.
   void request_raw_dump() {
     this->dump_requested_ = true;
-    this->dump_restants_ = 24;
+    this->dumps_left_ = 24;
   }
   // Re-logs the effective `remote_receiver` configuration (filter, idle, RMT symbols, tolerance),
   // once the API is reachable: we cannot verify from outside what the RMT really holds, since its
@@ -209,13 +209,13 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // Frames emitted after a bounded REPAIR (see vevor_protocol.h). Separate counter: a repaired
   // frame is not worth a directly decoded one, and this number must be visible.
   uint32_t get_repairs() const { return this->repairs_; }
-  uint32_t get_repairs_rejetees() const { return this->repairs_rejetees_; }
+  uint32_t get_repairs_refused() const { return this->repairs_refused_; }
   // Frames refused by the RAIN continuity check (physically impossible rise): the counter to watch
   // for recurrence of the reception fault.
   uint32_t get_rain_rejected() const { return this->rain_rejected_; }
   // Re-arms triggered by the FAST criterion (captures too short to hold anything), as opposed to
   // those triggered by a whole silent slot: telling them apart is what makes the fix measurable.
-  uint32_t get_rearms_surdite() const { return this->deaf_rearms_; }
+  uint32_t get_deaf_rearms() const { return this->deaf_rearms_; }
 
   // Conform reception rate, in percent: the share of the station's EMISSIONS actually decoded
   // over the last RATE_WINDOW frames, plus those missed SINCE the last one: otherwise the rate would
@@ -266,7 +266,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // Frames emitted after a bounded repair, and those the continuity guard refused (see dump()).
   // Deliberately separate: numbers of different quality.
   uint32_t repairs_{0};
-  uint32_t repairs_rejetees_{0};
+  uint32_t repairs_refused_{0};
   // Frames whose rain was refused (see rain_gate). Separate counter: a reception fault, not a
   // protocol rejection.
   uint32_t rain_rejected_{0};
@@ -339,7 +339,7 @@ class Vevor7in1 : public Component, public remote_base::RemoteReceiverDumperBase
   // True = log the pulses of the next capture (see request_raw_dump()).
   bool dump_requested_{false};
   // Number of captures left to log after the "Dump pulses" button.
-  uint16_t dump_restants_{0};
+  uint16_t dumps_left_{0};
   // True = the receiver configuration has already been re-logged (see dump_receiver_config_).
   bool receiver_dumped_{false};
   uint32_t heartbeats_{0};

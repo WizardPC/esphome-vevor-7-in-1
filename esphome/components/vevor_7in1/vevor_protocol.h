@@ -81,7 +81,7 @@ inline bool continuity_ok(const Frame &f, const Frame &previous) {
 // 1500 / 8.333f = 180.007 is strictly above 180.0f — without the margin a legitimate 180 km/h gust
 // is refused. A bit-shifted frame (≈360 km/h) still far exceeds it.
 static constexpr float WIND_LIMIT_KMH = 180.0f;
-static constexpr float WIND_LIMIT_MARGE_KMH = 0.01f;
+static constexpr float WIND_LIMIT_MARGIN_KMH = 0.01f;
 
 // Rain gate: rain only rises. ANY decrease is refused, zero included: a real counter reset repeats
 // itself and goes through RefusalStreak, as the reference decoder asks (three frames for a zero).
@@ -268,10 +268,10 @@ inline bool decode(const uint8_t *in, Frame &out, const char **reason) {
     return false;
   }
   // Wide but finite upper bounds: a domestic anemometer does not exceed them, while a bit shift
-  // doubles them. Compared at the limit plus the rounding margin (WIND_LIMIT_MARGE_KMH) so a
+  // doubles them. Compared at the limit plus the rounding margin (WIND_LIMIT_MARGIN_KMH) so a
   // legitimate 180 km/h frame is not refused; see the WIND_LIMIT_KMH comment.
-  if (out.wind_kmh > WIND_LIMIT_KMH + WIND_LIMIT_MARGE_KMH ||
-      out.gust_kmh > WIND_LIMIT_KMH + WIND_LIMIT_MARGE_KMH) {
+  if (out.wind_kmh > WIND_LIMIT_KMH + WIND_LIMIT_MARGIN_KMH ||
+      out.gust_kmh > WIND_LIMIT_KMH + WIND_LIMIT_MARGIN_KMH) {
     *reason = "wind";
     return false;
   }
@@ -615,14 +615,14 @@ inline int32_t estimate_period_x10(const int32_t *timings, size_t count) {
 // alignment must not hide the right one.
 inline bool find_frame_candidate(const uint8_t *bits, size_t bit_count, uint8_t *out,
                                  size_t *from_bit, size_t *payload_bit = nullptr,
-                                 size_t marge = 0) {
+                                 size_t margin = 0) {
   const size_t sync_bits = SYNC_BYTES * 8;
   const size_t frame_bits = FRAME_BYTES * 8;
-  // `marge` = 1 allows a payload ONE BIT SHORT: a pulse that lost a bit makes the stream shorter,
+  // `margin` = 1 allows a payload ONE BIT SHORT: a pulse that lost a bit makes the stream shorter,
   // and without this margin the frame no longer fits the window, so no candidate is produced and
   // the insertion repair is never reached. Missing bits beyond the stream count as 0 (deterministic).
-  for (size_t start = *from_bit; start + sync_bits + frame_bits >= marge &&
-                               start + sync_bits + frame_bits - marge <= bit_count;
+  for (size_t start = *from_bit; start + sync_bits + frame_bits >= margin &&
+                               start + sync_bits + frame_bits - margin <= bit_count;
        start++) {
     bool match = true;
     for (size_t i = 0; i < sync_bits; i++) {
@@ -723,13 +723,13 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
     }
     // Two passes: the full payload first; if no frame comes out, search again tolerating one missing
     // bit. Rejects are counted only on the first pass, or the same candidate would be counted twice.
-    for (size_t marge = 0; marge < 2; marge++) {
+    for (size_t margin = 0; margin < 2; margin++) {
       size_t from = 0;
       size_t payload_bit = 0;
       uint8_t candidate[FRAME_BYTES];
       Frame frame;
       const char *reason = "";
-      while (find_frame_candidate(bits, n, candidate, &from, &payload_bit, marge)) {
+      while (find_frame_candidate(bits, n, candidate, &from, &payload_bit, margin)) {
         bool ok = decode(candidate, frame, &reason);
         if (!ok && repair) {
           // ONE-BIT TOLERANCE ON THE HEADER BYTE (measured): byte 0 arrives with one wrong bit
@@ -766,7 +766,7 @@ inline bool try_period(const int32_t *timings, size_t count, int32_t period_x10,
         }
         // Sync word found but frame REFUSED: the real decoding-noise counter, distinct from
         // "nothing reaches the chip".
-        if (rejected_out != nullptr && repair && marge == 0) {
+        if (rejected_out != nullptr && repair && margin == 0) {
           (*rejected_out)++;
         }
       }

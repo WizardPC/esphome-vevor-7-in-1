@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Every-6h watch: did a temperature spike appear, and why? Did the board reboot, and why?
 
 Written for the 07/10/2026 case: a raw frame whose every other field was plausible carried 39.1 C

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Sweeps the CC1101 frequency live through the ESPHome native API and measures the signal.
 
 Main autonomy tool: no need to rebuild/reflash to search for the station. It drives the

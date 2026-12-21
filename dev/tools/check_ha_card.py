@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Offline check of the reference dashboard cards — examples/ha-card-fr.yaml and -en.yaml.
 
 Without Home Assistant and without hardware, it verifies, for EACH card:
