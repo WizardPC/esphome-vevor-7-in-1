@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Auxiliary file — ONE purpose only: OTA-upload a binary to a board whose OTA requires no key
 # (e.g. a board flashed with third-party firmware). It describes the same device WITHOUT
 # `encryption:` in `ota:`, so the upload goes in clear, as that board expects.

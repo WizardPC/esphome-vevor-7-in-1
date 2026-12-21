@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Shared foundation for the Vevor 7-in-1 tools: paths, API key, connection, variants.
 
 Return codes: 0 OK (including the negative result "no frame"), 1 reserved for tools that

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Find the ESP32's IP (ESPHome native API on 6053) — used by the autonomous loop.
 
 Usage: find_esp32.py --subnets <prefixes>  (or VEVOR_SUBNETS in the environment)

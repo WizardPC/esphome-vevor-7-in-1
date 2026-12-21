@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Compact summary of a capture window: frames, cadence, gaps, coherence, VERDICT.
 
 Complement of `eval_frames.py` (which validates frame by frame): this answers window-level

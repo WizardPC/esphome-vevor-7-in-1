@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Press the board's "Dump pulses" button and return the raw durations.
 
 The native API does not replay log history, and the first seconds' captures are already past by

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The off-board suite and a full firmware build, on every push to main and to a pull request.
 # No secret is used: the build gets the example secrets, with a throwaway key.
 name: Tests

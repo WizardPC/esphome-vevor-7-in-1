@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Presses a NAMED board button and returns the logs of the following window.
 
 Generalizes `dump_pulses.py` (which only presses "Dump pulses"): any named button can be

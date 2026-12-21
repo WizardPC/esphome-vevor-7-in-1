@@ -75,7 +75,7 @@ void Vevor7in1::loop() {
            "rain_refused=%u, temp_refused=%u, last pulses=%u, longest=%u",
            (unsigned) this->captures_, (unsigned) (this->captures_ - this->reported_captures_),
            (unsigned) this->frames_, (unsigned) this->rejected_, (unsigned) this->repairs_,
-           (unsigned) this->repairs_rejetees_, (unsigned) this->rain_rejected_, (unsigned) this->temp_rejected_,
+           (unsigned) this->repairs_refused_, (unsigned) this->rain_rejected_, (unsigned) this->temp_rejected_,
            (unsigned) this->last_pulse_count_, (unsigned) this->longest_capture_);
   this->reported_captures_ = this->captures_;
 }
@@ -156,7 +156,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   // The first captures are detailed, and any capture requested by hand too (the "Dump pulses"
   // button): the plain durations are the ONLY way to analyse the real burst off-board, the API
   // only delivering logs.
-  if (this->captures_ <= 3 || this->dump_requested_ || this->dump_restants_ > 0) {
+  if (this->captures_ <= 3 || this->dump_requested_ || this->dumps_left_ > 0) {
     int32_t shortest = 1000000;
     int32_t longest = 0;
     for (int32_t t : timings) {
@@ -173,21 +173,21 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
 
     // 64 durations do NOT cover a Vevor burst (~176 symbols): logging up to 512 durations, in
     // chunks of 64, keeps one multi-kilobyte line from being truncated by the API logging layer.
-    const size_t a_dumper = timings.size() < 512 ? timings.size() : 512;
-    for (size_t debut = 0; debut < a_dumper; debut += 64) {
-      std::string tranche;
-      for (size_t i = debut; i < a_dumper && i < debut + 64; i++) {
-        if (i != debut) {
-          tranche += ' ';
+    const size_t to_log = timings.size() < 512 ? timings.size() : 512;
+    for (size_t start = 0; start < to_log; start += 64) {
+      std::string chunk;
+      for (size_t i = start; i < to_log && i < start + 64; i++) {
+        if (i != start) {
+          chunk += ' ';
         }
-        tranche += std::to_string(timings[i]);
+        chunk += std::to_string(timings[i]);
       }
-      const size_t fin = (debut + 63 < a_dumper) ? debut + 63 : a_dumper - 1;
-      ESP_LOGI(TAG, "  pulses [%u-%u] of %u: %s", (unsigned) debut, (unsigned) fin,
-               (unsigned) a_dumper, tranche.c_str());
+      const size_t end = (start + 63 < to_log) ? start + 63 : to_log - 1;
+      ESP_LOGI(TAG, "  pulses [%u-%u] of %u: %s", (unsigned) start, (unsigned) end,
+               (unsigned) to_log, chunk.c_str());
     }
-    if (this->dump_restants_ > 0) {
-      this->dump_restants_--;
+    if (this->dumps_left_ > 0) {
+      this->dumps_left_--;
     }
     this->dump_requested_ = false;
   }
@@ -317,7 +317,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   // frame, or with the previous repaired ones when there is no recent reference (see repair_gate).
   if (repaired && !vevor::repair_gate(this->repair_streak_, f, previous, has_previous,
                                       now - this->last_frame_ms_, now)) {
-    this->repairs_rejetees_++;
+    this->repairs_refused_++;
     const std::string bytes = vevor::hex_bytes(raw, vevor::FRAME_BYTES);
     ESP_LOGD(TAG, "repaired frame REFUSED by the continuity guard (no recent reference, or "
                   "measurements inconsistent with it) — raw: %s", bytes.c_str());
@@ -436,8 +436,8 @@ void Vevor7in1::set_parameter(uint8_t p, float value) {
   if (p == PARAM_STATION_ID) {
     // 0 is legal here and means "learn": the minimum of 1 used for the duration settings does not
     // apply to an identity. A pinned ID is a filter, not a delay.
-    const float arrondi = value < 0.0f ? 0.0f : value + 0.5f;
-    const uint32_t id = arrondi > 65535.0f ? 65535u : static_cast<uint32_t>(arrondi);
+    const float rounded = value < 0.0f ? 0.0f : value + 0.5f;
+    const uint32_t id = rounded > 65535.0f ? 65535u : static_cast<uint32_t>(rounded);
     this->change_station_(static_cast<uint16_t>(id));
     ESP_LOGI(TAG, "station: ID %s", id == 0 ? "back to learning" : "forced");
     return;

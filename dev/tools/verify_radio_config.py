@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Verifies WITHOUT HARDWARE what registers the CC1101 will actually receive.
 
 The radio spec (868.30 MHz / ±37 kHz / 11 494 baud / 200 kHz) is a hypothesis. The CC1101 only

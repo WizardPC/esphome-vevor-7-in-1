@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 from esphome import automation, pins
 from esphome.automation import maybe_simple_id
 import esphome.codegen as cg

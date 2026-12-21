@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Every template in the reference cards must be ACCEPTED by Home Assistant.
 
 Why this exists. The card's sky icon once used `(elevation | sin)` on a value in DEGREES, while HA's

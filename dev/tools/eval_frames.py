@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Independently evaluate the Vevor 7-in-1 frames found in an ESPHome log.
 
 The Python decoder here is a SECOND implementation of the spec (references/PROTOCOL.md, itself

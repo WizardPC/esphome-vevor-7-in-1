@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 
 #include "esphome/core/component.h"
@@ -104,7 +105,7 @@ class CC1101Component final : public Component,
   uint32_t next_retry_ms_{0};
   void retry_radio_init_();
   // Attaches the GDO0 interrupt (wakes loop()) — see setup() in cc1101.cpp.
-  void attacher_interruption_gdo0_();
+  void attach_gdo0_interrupt_();
 
   float output_power_requested_{10.0f};
   float output_power_effective_{10.0f};

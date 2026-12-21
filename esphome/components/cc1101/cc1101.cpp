@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-only
 #include "cc1101.h"
 #include "cc1101pa.h"
 #include "esphome/core/helpers.h"
@@ -121,7 +122,7 @@ void CC1101Component::setup() {
   // Attach the GDO0 interrupt BEFORE any early return: loop() calls disable_loop() on entry
   // and only gpio_intr() -> enable_loop_soon_any_context() wakes it. If skipped, the chip fills
   // its FIFO unwatched: writes ok, radio ok, 0 frame (README-LOCAL.md).
-  this->attacher_interruption_gdo0_();
+  this->attach_gdo0_interrupt_();
 
   this->configure();
   if (this->state_.VERSION == 0 || this->state_.PARTNUM == 0xFF) {
@@ -140,7 +141,7 @@ void CC1101Component::setup() {
 
 }
 
-void CC1101Component::attacher_interruption_gdo0_() {
+void CC1101Component::attach_gdo0_interrupt_() {
   if (this->gdo0_pin_ == nullptr) {
     return;
   }
@@ -171,24 +172,24 @@ void CC1101Component::configure() {
   // LOCAL CHANGE — identity check with re-reads (README-LOCAL.md). Per datasheet SWRS061I
   // §10.1, CHIP_RDYn (status bit 7) stays high until power AND crystal are stable, so Chip ID 0xFFFF
   // means "chip not ready", not "bad wiring"; here 4 attempts at 50 ms instead of a single read.
-  uint8_t tentatives = 0;
-  uint8_t chip_rdy_haute = 0;
-  while (tentatives < 4) {
-    tentatives++;
+  uint8_t attempts = 0;
+  uint8_t chip_rdy_high = 0;
+  while (attempts < 4) {
+    attempts++;
     const uint8_t status = this->read_status_();
     if ((status & 0x80) != 0) {
-      chip_rdy_haute++;
+      chip_rdy_high++;
     }
     this->read_(Register::PARTNUM);
     this->read_(Register::VERSION);
     this->chip_id_ = encode_uint16(this->state_.PARTNUM, this->state_.VERSION);
     if (this->state_.VERSION != 0 && this->state_.PARTNUM != 0xFF) {
-      ESP_LOGI(TAG, "CC1101 found after %u re-read(s) : Chip ID: 0x%04X (status 0x%02X, CHIP_RDYn high %u times)",
-               (unsigned) tentatives, this->chip_id_, status, (unsigned) chip_rdy_haute);
+      ESP_LOGI(TAG, "CC1101 found after %u re-read(s): Chip ID: 0x%04X (status 0x%02X, CHIP_RDYn high %u times)",
+               (unsigned) attempts, this->chip_id_, status, (unsigned) chip_rdy_high);
       break;
     }
-    ESP_LOGW(TAG, "CC1101 muet sur le SPI — lecture %u/4 (Chip ID: 0x%04X, status 0x%02X) : %s",
-             (unsigned) tentatives, this->chip_id_, status,
+    ESP_LOGW(TAG, "CC1101 mute on the SPI — read %u/4 (Chip ID: 0x%04X, status 0x%02X): %s",
+             (unsigned) attempts, this->chip_id_, status,
              (status & 0x80) != 0 ? "CHIP_RDYn HIGH = power or crystal not ready"
                                   : "CHIP_RDYn low = chip ready, so the SPI link is at fault");
     delay(50);
@@ -197,7 +198,7 @@ void CC1101Component::configure() {
     // No mark_failed() here: the failure may be transient (chip not ready, see CHIP_RDYn).
     // setup() decides instead — non-blocking re-reads from loop(), 15 s budget.
     ESP_LOGE(TAG, "CC1101 identity unreadable after %u re-reads (%u times CHIP_RDYn high)",
-             (unsigned) tentatives, (unsigned) chip_rdy_haute);
+             (unsigned) attempts, (unsigned) chip_rdy_high);
     return;
   }
 
@@ -206,8 +207,8 @@ void CC1101Component::configure() {
   // LOCAL CHANGE — verified write, rewritten until it takes. Some register writes are lost
   // intermittently (MDMCFG3 0xC0->0x22, FREQ0 0xE8->0xEC, MDMCFG4 0xC8->0x8C) while reads are
   // reliable: a chip whose registers do not take demodulates nothing. TEST0/1/2 written once.
-  uint8_t non_prises = 0;
-  uint8_t reprises = 0;
+  uint8_t not_taken = 0;
+  uint8_t retaken = 0;
   for (uint8_t i = 0; i <= static_cast<uint8_t>(Register::TEST0); i++) {
     if (i == static_cast<uint8_t>(Register::FSTEST) || i == static_cast<uint8_t>(Register::AGCTEST)) {
       continue;
@@ -220,27 +221,27 @@ void CC1101Component::configure() {
       this->write_(static_cast<Register>(i));
       continue;
     }
-    bool pris = false;
-    for (uint8_t attempt = 0; attempt < 4 && !pris; attempt++) {
+    bool taken = false;
+    for (uint8_t attempt = 0; attempt < 4 && !taken; attempt++) {
       this->write_(static_cast<Register>(i));
       this->read_(static_cast<Register>(i));
       if (this->state_.regs()[i] == wanted) {
-        pris = true;
+        taken = true;
         if (attempt > 0) {
-          reprises++;
+          retaken++;
         }
       } else {
         this->state_.regs()[i] = wanted;  // restart from the wanted value for the next attempt
       }
     }
-    if (!pris) {
-      non_prises++;
+    if (!taken) {
+      not_taken++;
       this->state_.regs()[i] = wanted;
       ESP_LOGW(TAG, "register 0x%02X NOT TAKEN after 4 attempts (wanted 0x%02X)", i, wanted);
     }
   }
   ESP_LOGI(TAG, "configuration: %u register(s) re-taken after a re-read, %u definitely not taken",
-           (unsigned) reprises, (unsigned) non_prises);
+           (unsigned) retaken, (unsigned) not_taken);
   this->set_output_power(this->output_power_requested_);
 
   // LOCAL CHANGE — write check (read back what was just written). The chip can answer the
@@ -255,13 +256,13 @@ void CC1101Component::configure() {
         {Register::FREQ2, "FREQ2"},     {Register::FREQ1, "FREQ1"},     {Register::FREQ0, "FREQ0"},
         {Register::MDMCFG4, "MDMCFG4"}, {Register::MDMCFG3, "MDMCFG3"}, {Register::MDMCFG2, "MDMCFG2"},
         {Register::PKTCTRL0, "PKTCTRL0"}, {Register::IOCFG0, "IOCFG0"}};
-    uint8_t ecarts = 0;
+    uint8_t mismatches = 0;
     for (const auto &s : watched) {
       const uint8_t wanted = this->state_.regs()[static_cast<uint8_t>(s.reg)];
       this->read_(s.reg);
       const uint8_t read_back = this->state_.regs()[static_cast<uint8_t>(s.reg)];
       if (read_back != wanted) {
-        ecarts++;
+        mismatches++;
         // read_() stored the bad value in state_, which is ALSO the requested configuration: without
         // this line the next reset() would write it and declare it conforming.
         this->state_.regs()[static_cast<uint8_t>(s.reg)] = wanted;
@@ -270,12 +271,12 @@ void CC1101Component::configure() {
         ESP_LOGI(TAG, "register %s: wrote 0x%02X, read back 0x%02X (conforms)", s.name, wanted, read_back);
       }
     }
-    if (ecarts == 0) {
+    if (mismatches == 0) {
       ESP_LOGI(TAG, "write check: the %u watched registers conform",
                (unsigned) (sizeof(watched) / sizeof(watched[0])));
     } else {
       ESP_LOGE(TAG, "write check: %u register(s) NOT taken — the radio configuration is not "
-                    "the one requested", (unsigned) ecarts);
+                    "the one requested", (unsigned) mismatches);
     }
   }
 
@@ -301,7 +302,7 @@ void CC1101Component::configure() {
     this->read_(Register::MARCSTATE);
     const uint8_t marc = this->state_.MARC_STATE;
     if (fscal1 == 0x3F) {
-      ESP_LOGE(TAG, "CALIBRATION VCO ECHOUEE : FSCAL1=0x3F (FSCAL2=0x%02X FSCAL0=0x%02X, "
+      ESP_LOGE(TAG, "VCO CALIBRATION FAILED: FSCAL1=0x3F (FSCAL2=0x%02X FSCAL0=0x%02X, "
                     "MARCSTATE=0x%02X) — chip configured but unable to demodulate",
                fscal2, fscal0, marc);
     } else {

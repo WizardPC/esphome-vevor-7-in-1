@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Every-6h watch, read from the CARD ITSELF — never from Home Assistant.
 
 Why the card and not Home Assistant: HA only ever sees what the firmware published. A frame the

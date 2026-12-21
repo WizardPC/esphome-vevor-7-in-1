@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Vevor 7-in-1 weather station receiver, 868 MHz — ESP32-C3 SuperMini + CC1101.
 # Wiring, design choices and measured traps: dev/docs/firmware-design-notes.md
 # Frame layout: dev/references/PROTOCOL.md — decoder: esphome/components/vevor_7in1/vevor_protocol.h

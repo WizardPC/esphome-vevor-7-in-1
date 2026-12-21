@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Compiles the firmware. Usage: tools/build.sh [yaml_name_without_extension]
 #
 # The return code is ALWAYS ESPHome's (never tee/tail's) and an explicit marker is written to
