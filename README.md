@@ -151,7 +151,7 @@ stays `unknown`.
 | `Other station ID` | sensor (diagnostic) | – | last other station confirmed on the air but ignored, 0 = none: a neighbour's, or yours under its new ID after a battery change |
 | `TX counter` | sensor (diagnostic) | – | frame counter, +39 every 20 s (used to detect missed or replayed bursts) |
 | `Valid frames` | sensor (diagnostic) | – | frames decoded and published since boot |
-| `Rejected frames` | sensor (diagnostic) | – | candidates whose sync word was seen but which failed validation (checksum / counter / plausibility) — the real noise counter |
+| `Rejected frames` | sensor (diagnostic) | – | captures whose sync word was seen but which gave no valid frame (checksum / counter / plausibility), each counted once — the real noise counter |
 | `RMT captures` | sensor (diagnostic) | – | bursts captured on GDO0 (0 = nothing reaches the chip) |
 | `Duplicates ignored` | sensor (diagnostic) | – | burst delivered twice by the RMT within 5 s |
 | `Last raw frame` | text_sensor (diagnostic) | – | last published frame (21 hex bytes), as received — except after a rain refusal, where it carries the last good total; the refused bytes are in the log |

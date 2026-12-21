@@ -208,7 +208,6 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
                                   vevor::PERIOD_CANDIDATE_COUNT, this->bits_.data(),
                                   this->bits_.size(), raw, &period_used, &inverted, &rejected,
                                   &repaired);
-  this->rejected_ += rejected;
 
   bool from_stitch = false;
   if (!ok && fragment && !this->prev_fragment_.empty()) {
@@ -216,13 +215,15 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
     //    next one re-reads the PREVIOUS burst (measured: 60 frames for 31 distinct measurements,
     //    each TX counter twice, 20 s apart, hence outside the 5 s anti-duplicate window).
     const size_t stitched = this->build_stitched_(timings.data(), timings.size());
-    rejected = 0;
     ok = vevor::decode_timings(this->stitched_.data(), stitched, vevor::PERIOD_CANDIDATES,
                                vevor::PERIOD_CANDIDATE_COUNT, this->bits_.data(),
                                this->bits_.size(), raw, &period_used, &inverted, &rejected,
                                &repaired);
-    this->rejected_ += rejected;
     from_stitch = ok;
+  }
+  // One capture counts once, and only if the stitching did not save it either.
+  if (!ok && rejected > 0) {
+    this->rejected_++;
   }
 
   // Remember the current capture as a possible fragment for the next one — ONLY if it is one: a

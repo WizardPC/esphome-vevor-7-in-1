@@ -595,6 +595,23 @@ static void test_period_measured() {
          "bit-rate estimate: " + std::to_string(measured / 10) + "," +
              std::to_string(measured % 10) + " us (expected 88.3-88.9)");
 
+  // One-bit pulses must weigh in the estimate: here they last 90 us, the longer ones 86 us per bit.
+  // Averaging the long ones alone would give 86.0.
+  std::vector<int32_t> uneven;
+  for (int i = 0; i < 120; i++) {
+    const int32_t d = i % 4 == 3 ? 172 : 90;
+    uneven.push_back(i % 2 == 0 ? d : -d);
+  }
+  const int32_t weighted = vevor::estimate_period_x10(uneven.data(), uneven.size());
+  expect(weighted == 890, "one-bit pulses count in the estimate: " + std::to_string(weighted) +
+                              " tenths of us (expected 890)");
+  // Parasite edges (30 us, a third of a bit) stay out of it.
+  for (int i = 0; i < 12; i++) {
+    uneven.push_back(i % 2 == 0 ? 30 : -30);
+  }
+  expect(vevor::estimate_period_x10(uneven.data(), uneven.size()) == 890,
+         "parasite edges do not move the estimate");
+
   // (b) DIFFERENT rates: the unknown-board case, decoded with no tuning.
   const int32_t rhythms[] = {87, 88, 89, 90, 91};
   for (int32_t p : rhythms) {
@@ -622,6 +639,20 @@ static void test_period_measured() {
                             &inverted, &rejected, &repare);
   expect(ok_repare && repare && std::memcmp(raw, frame, vevor::FRAME_BYTES) == 0,
          "two-bit pulse shortened to one bit: repaired, exact frame recovered");
+
+  // One undecodable frame is ONE reject, however many periods find it again.
+  uint8_t corrupt[vevor::FRAME_BYTES];
+  std::memcpy(corrupt, frame, sizeof(corrupt));
+  corrupt[7] ^= 0x0C;
+  corrupt[15] ^= 0x30;
+  pulses_from_bytes(corrupt, vevor::FRAME_BYTES, 88, pulses);
+  rejected = 0;
+  const bool ok_corrupt =
+      vevor::decode_timings(pulses.data(), pulses.size(), vevor::PERIOD_CANDIDATES,
+                            vevor::PERIOD_CANDIDATE_COUNT, bits.data(), bits.size(), raw, &period,
+                            &inverted, &rejected);
+  expect(!ok_corrupt && rejected == 1,
+         "undecodable frame: counted " + std::to_string(rejected) + " time(s), expected 1");
 
   // (d) counter-test: what does the repair FABRICATE? It widens the set of accepted frames,
   //     so its output must be bounded. 200 RANDOM payloads with correct sync and header:
