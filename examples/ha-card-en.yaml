@@ -235,18 +235,20 @@ cards:
 
 # --- Required helpers (paste once, uncommented, in your configuration) -----------------------
 # The four rain tiles read utility_meter counters built on the cumulative rain sensor.
-# Without them, those four tiles stay empty; everything else works.
+# Without them, those four tiles stay empty; everything else works. Home Assistant names each
+# counter after its key (rain_hour: gives sensor.rain_hour), so the keys carry the same device
+# prefix as the tiles: replace it here too, and do not add a `name:`.
 #
 # utility_meter:
-#   rain_hour:
+#   jardin_vevor_7_in_1_weather_station_rain_hour:
 #     source: sensor.jardin_vevor_7_in_1_weather_station_rain_total
 #     cycle: hourly
-#   rain_day:
+#   jardin_vevor_7_in_1_weather_station_rain_day:
 #     source: sensor.jardin_vevor_7_in_1_weather_station_rain_total
 #     cycle: daily
-#   rain_week:
+#   jardin_vevor_7_in_1_weather_station_rain_week:
 #     source: sensor.jardin_vevor_7_in_1_weather_station_rain_total
 #     cycle: weekly
-#   rain_month:
+#   jardin_vevor_7_in_1_weather_station_rain_month:
 #     source: sensor.jardin_vevor_7_in_1_weather_station_rain_total
 #     cycle: monthly

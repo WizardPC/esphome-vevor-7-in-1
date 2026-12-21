@@ -1,0 +1,56 @@
+# The off-board suite and a full firmware build, on every push to main and to a pull request.
+# No secret is used: the build gets the example secrets, with a throwaway key.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      # The two environments run_tests.sh expects: the C++ compiler, and PyYAML + jinja2.
+      - name: Install
+        run: |
+          python -m venv .venv-dev
+          .venv-dev/bin/pip install -q "$(grep '^ziglang' dev/requirements.txt)"
+          python -m venv .venv
+          .venv/bin/pip install -q pyyaml jinja2
+      - run: dev/tools/run_tests.sh
+
+  firmware:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install ESPHome
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -q "$(grep '^esphome==' dev/requirements.txt)"
+      - name: Example secrets
+        run: |
+          sed "s|YOUR_API_KEY_BASE64|$(openssl rand -base64 32)|" \
+            esphome/secrets.yaml.example > esphome/secrets.yaml
+      # build.sh compiles the components of THIS tree, not those of the public main branch.
+      - run: dev/tools/build.sh
+      - name: Full log on failure
+        if: failure()
+        run: cat dev/build/last_compile.log

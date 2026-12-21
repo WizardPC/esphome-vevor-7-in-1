@@ -227,8 +227,10 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
   }
 
   // Remember the current capture as a possible fragment for the next one — ONLY if it is one: a
-  // complete burst must never serve as a prefix to the next.
-  if (fragment) {
+  // complete burst must never serve as a prefix to the next. Nor may a capture that gave a frame,
+  // whatever its length: a whole burst can be shorter than MAX_FRAGMENT_TIMINGS, and its frame would
+  // be published again if the next capture is unreadable.
+  if (fragment && !ok) {
     this->prev_fragment_.assign(timings.begin(), timings.end());
   } else {
     this->prev_fragment_.clear();
@@ -408,7 +410,7 @@ bool Vevor7in1::dump(remote_base::RemoteReceiveData src) {
 // -------------------------------------------------------------------------------------------
 
 // Setting identifiers; the entities live in number/.
-static const uint8_t PARAM_REARM_AFTER_SLOTS = 0;
+[[maybe_unused]] static const uint8_t PARAM_REARM_AFTER_SLOTS = 0;  // the default branch below
 static const uint8_t PARAM_MAX_RESTART_DELAY = 1;
 static const uint8_t PARAM_STATION_ID = 2;
 // Below this many pulses, a capture cannot hold a burst: it is a fragment (70-96 pulses, normal) or

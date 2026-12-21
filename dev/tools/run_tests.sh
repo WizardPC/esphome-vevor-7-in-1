@@ -4,7 +4,10 @@
 #   dev/tools/run_tests.sh
 #
 # Steps: Python encoder selfcheck (must reproduce the rtl_433 frame byte for byte)
-#        -> generate test frames -> compile the C++ test -> run.
+#        -> generate test frames -> compile the C++ tests (decoder, then component) -> run.
+#
+# Also run by GitHub on every push to main or to a pull request, with a full firmware
+# build: .github/workflows/tests.yml
 #
 # No board access needed, so anyone can verify the decoder and the loop cannot break
 # already-validated logic.
@@ -44,6 +47,14 @@ echo "binary: build/test_decoder"
 
 echo "=== 4. run ==="
 "$DEV/build/test_decoder" || exit 4
+
+echo "=== 4b. the component itself, against a simulated station ==="
+# The real vevor_7in1.cpp, compiled with the fakes of tests/stubs/ in place of ESPHome.
+"$DEV_PY" -m ziglang c++ -std=c++17 -Wall -Wextra \
+  -I "$DEV/tests/stubs" -I "$ROOT/esphome/components/vevor_7in1" \
+  "$DEV/tests/test_component.cpp" "$ROOT/esphome/components/vevor_7in1/vevor_7in1.cpp" \
+  -o "$DEV/build/test_component" || exit 2
+"$DEV/build/test_component" || exit 4
 
 echo "=== 5. firmware / example cards / entity listing consistency ==="
 # This check used to live outside the suite: an entity rename or a file move could break it

@@ -149,15 +149,23 @@ tools/run_tests.sh
 
 Steps: self-check of the independent Python encoder (it must reproduce the rtl_433 reference frame
 **byte for byte**) → generation of the test frames and pulse scenarios → compilation of the C++ test
-with the compiler bundled in `.venv-dev` (zig) → execution → the entity/dashboard consistency check
+with the compiler bundled in `.venv-dev` (zig) → execution → the same for the **real component**
+(`tests/test_component.cpp`, ESPHome faked by `tests/stubs/`, a simulated station) → the entity/dashboard consistency check
 (`check_ha_card.py`, both example cards) → the card-template check against Home Assistant
-(`check_ha_templates.py`, skipped when HA is unreachable). **The run prints its own total** —
+(`check_ha_templates.py`, skipped when HA is unreachable). **Each part prints its own total** —
 `N checks, 0 failure(s)` — the single source of truth for the count, which this document does not
 repeat. It covers the happy path, inverted polarity, truncated captures, jitter, timing bias, inter-burst
 gaps, stitching (a *complete* burst is never stitched), the plausibility gate and its reasons, the
 period-selection sweep and the fragment policy. It is not a tautology: the C++ decoder and the Python
 encoder are **written separately from the same specification**, and the suite carries **external
 anchors** (the rtl_433 frame, hand-computed ×10 lux values) so an error present in *both* fails.
+
+The component test covers what the pure functions cannot: the **order** of the guards in `dump()`, the
+station filter, stitching and double deliveries, the watchdog over hours of simulated time, and what
+survives a power cut. It fakes the radio, so it says nothing about the CC1101 driver or the real link.
+
+GitHub runs the suite and a full firmware build on every push to `main` and to a pull request
+(`.github/workflows/tests.yml`). The template check is skipped there: it needs a Home Assistant.
 
 ## 2.2 Independent decoder and window reports
 

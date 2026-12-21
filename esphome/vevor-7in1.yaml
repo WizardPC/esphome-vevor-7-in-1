@@ -330,18 +330,20 @@ sensor:
     name: "Wind direction"
     id: wind_direction
     unit_of_measurement: "°"
-    state_class: measurement
+    device_class: wind_direction
+    state_class: measurement_angle   # a circular mean: 350° and 10° average to 0°, not 180°
     accuracy_decimals: 0
   - platform: template
     name: "Rain total"
     id: rain_total
     unit_of_measurement: "mm"
     device_class: precipitation
-    state_class: measurement
+    state_class: total_increasing    # a counter: Home Assistant sums the rises, a drop is a reset
     accuracy_decimals: 1
   - platform: template
     name: "UV index"
     id: uv_index
+    state_class: measurement
     accuracy_decimals: 0
   - platform: template
     name: "Illuminance"
