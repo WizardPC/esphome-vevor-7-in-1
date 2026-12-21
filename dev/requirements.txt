@@ -4,7 +4,7 @@
 # Python required: >= 3.12 (tools/analyze_stream.py uses nested-quote f-strings,
 # PEP 701; `str | None` annotations already require >= 3.10).
 # The project's venv (.venv) runs 3.13.
-esphome==2026.12.1
+esphome==2026.12.2
 # Note (18/12/2026): from 2026.11 on, remote_base dumper tables are sized at code generation
 # (remote_base.add_dumper): the component takes that path when the running ESPHome has it, and
 # keeps the old register_dumper(this) path on older versions. The local cc1101 fork still builds
