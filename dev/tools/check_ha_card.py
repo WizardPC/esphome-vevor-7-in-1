@@ -365,6 +365,20 @@ def check_card(lang: str, path: Path) -> None:
     check(not broken, f"the {len(blocks)} commented option blocks load as YAML "
                       f"({broken or 'no divergence'})")
 
+    # The helpers block must create the very ids the tiles read: Home Assistant names a utility_meter
+    # after its KEY, so a bare `rain_hour:` gives sensor.rain_hour and leaves the tiles empty.
+    def created(text: str) -> list[str]:
+        meters = next((data["utility_meter"] for data in map(yaml.safe_load, text)
+                       if isinstance(data, dict) and "utility_meter" in data), {})
+        return sorted(f"sensor.{slugify(meter.get('name', key))}" for key, meter in meters.items())
+
+    if not broken:
+        check(bool(helpers) and created(blocks) == helpers,
+              f"the utility_meter block creates the {len(helpers)} helpers the card reads "
+              f"({created(blocks)})")
+        bare = [block.replace(f"  {prefix}_rain_", "  rain_") for block in blocks]
+        check(created(bare) != helpers, "negative control: keys without the prefix are detected")
+
     # ----------------------------------------------------------------- 5
     # The "Reception" tiles are found by their ENTITY, never by their position: reordering the card
     # must not be able to make this check mute. The templates tested are the exact strings extracted

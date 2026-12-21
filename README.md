@@ -118,7 +118,7 @@ are what automations should bind to. Changing a name in an already-running insta
 | `Outdoor humidity` | sensor, `humidity` | % | **0 … 100** | outdoor relative humidity |
 | `Wind speed` | sensor, `wind_speed` | km/h | **0 … 180** | average wind speed, `raw / 8.333` |
 | `Wind gust` | sensor, `wind_speed` | km/h | **0 … 180** | wind gust of the frame, `raw / 1.25` (always ≥ average) |
-| `Wind direction` | sensor | ° | **0 … 359** | wind direction; the station measures 16 sectors, the frame carries a 12-bit angle |
+| `Wind direction` | sensor, `wind_direction` | ° | **0 … 359** | wind direction; the station measures 16 sectors, the frame carries a 12-bit angle |
 | `Rain total` | sensor, `precipitation` | mm | **0 … 15 209.8** | cumulative rain since the last reset, 0.233 mm per tip. Any decrease, or a rise of more than 5 mm between two frames (plus 1 mm per minute without reception, 25 mm at most), is refused: the last good total stays and the other measurements are still published. Three consistent refusals in a row adopt the new total (counter reset, long outage). The reference (rain + station ID) is kept in NVS across reboots |
 | `UV index` | sensor | – | **0 … 16** | UV index, `(b15 & 0x1F) − 1` |
 | `Illuminance` | sensor, `illuminance` | lx | **0 … 327 670** | illuminance; ×10 when bit 15 of the field is set |
@@ -132,6 +132,14 @@ YAML is a copy older than this behaviour, add three things from
 [`esphome/vevor-7in1.yaml`](esphome/vevor-7in1.yaml): the `on_stale:` block, the `Last frame age` sensor,
 and the `id(last_frame_age_sensor).publish_state(…)` line under `interval:`, without which that sensor
 stays `unknown`.
+
+Home Assistant keeps long-term statistics for all eight. The wind direction is averaged as an angle
+(`measurement_angle`), and the rain is a counter (`total_increasing`): its statistics are the rain
+fallen, not an average. Boards flashed before 21/12/2026 declared both as plain measurements, so after the
+update Home Assistant reports that their mean type changed, and computes no new statistics for them until
+the old ones are deleted: open the **Statistics** tab of the developer tools and use the fix offered for
+those two entities. Their history and the `utility_meter` counters are not affected. An older copy of the
+YAML needs the `device_class` and `state_class` lines of `Wind direction`, `Rain total` and `UV index`.
 
 ### Reception quality
 
@@ -215,7 +223,7 @@ and `${deviation_khz}`.
 | [`examples/`](examples/) | the reference Home Assistant dashboard card, in French and in English |
 | [`dev/README.md`](dev/README.md) | the developer document: local install, tooling, tests, entity consistency checks |
 | [`dev/docs/`](dev/docs/) | wiring diagram, design notes, bit-timing analysis, forecast rules |
-| [`dev/tests/`](dev/tests/) | off-board test suite: an independent Python encoder plus C++ unit tests, no board needed |
+| [`dev/tests/`](dev/tests/) | off-board test suite: an independent Python encoder, C++ unit tests, and the real component run against a simulated station; no board needed |
 | [`dev/tools/`](dev/tools/) | build, flash, log capture, frame evaluation, frequency scan, reception watch |
 | [`dev/references/`](dev/references/) | the protocol description and the rtl_433 reference source |
 | [`dev/evidence/`](dev/evidence/) | the measurement that closed the project: one hour of reception, and the tool that reads it |

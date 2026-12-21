@@ -88,7 +88,8 @@ ids to your device name.
 
 * It **does need helpers for the rain tiles**: the hour / day / week / month tiles and the 7-day graph
   read four `utility_meter` counters on the cumulative rain sensor. The card ships them as a commented
-  block at the end of the file — uncomment it, or delete those tiles. Everything else needs no helper
+  block at the end of the file — uncomment it (its keys carry the device prefix, adapt them like the
+  tiles), or delete those tiles. Everything else needs no helper
   (the freshness tile reads the last frame's `last_changed`).
 * It is checked against the **measured** Home Assistant entity list in
   [`ha-entities.txt`](ha-entities.txt) — the entity prefix depends on the device name, which is
